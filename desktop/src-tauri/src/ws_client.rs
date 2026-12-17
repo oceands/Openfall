@@ -56,7 +56,23 @@ pub struct AppStateSnapshot {
     pub ptt_active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_confirm_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_target: Option<PrivateTarget>,
     pub a11y_elements: Vec<A11yElement>,
+}
+
+pub fn format_privacy_label(
+    scope: PerceptionScope,
+    provider: &str,
+    target: Option<&PrivateTarget>,
+) -> String {
+    match scope {
+        PerceptionScope::PrivateApp => match target {
+            Some(t) => format!("Private: {} -> {provider}", t.app_name),
+            None => format!("Private App -> {provider}"),
+        },
+        PerceptionScope::FullscreenPixels => format!("Screen -> {provider}"),
+    }
 }
 
 impl Default for AppStateSnapshot {
@@ -106,6 +122,7 @@ impl Default for AppStateSnapshot {
             voice_input_mode: "voice".to_string(),
             ptt_active: false,
             active_confirm_id: None,
+            bound_target: None,
             a11y_elements: Vec::new(),
         }
     }
@@ -318,11 +335,11 @@ impl OpenfallCore {
         if let Some(opt_in) = drive_opt_in {
             self.safety.lock().unwrap().set_drive_opt_in(opt_in);
         }
+        let mut need_private_bind = false;
         {
             let mut st = self.state.lock().unwrap();
             if let Some(p) = &cfg.provider {
                 st.provider = p.clone();
-                st.privacy_label = format!("Screen -> {p}");
             }
             if let Some(m) = &cfg.model {
                 st.model = m.clone();
@@ -340,7 +357,10 @@ impl OpenfallCore {
                 st.perception_scope = scope;
                 if scope == PerceptionScope::FullscreenPixels {
                     st.a11y_elements.clear();
+                    st.bound_target = None;
                     *self.private_target.lock().unwrap() = None;
+                } else {
+                    need_private_bind = self.private_target.lock().unwrap().is_none();
                 }
             }
             if let Some(live) = live_mode {
@@ -352,10 +372,30 @@ impl OpenfallCore {
                     st.mode = ExecutionMode::Background;
                 }
             }
+            let current_bound = self.private_target.lock().unwrap().clone();
+            st.bound_target = current_bound.clone();
+            st.privacy_label =
+                format_privacy_label(st.perception_scope, &st.provider, current_bound.as_ref());
         }
-        if cfg.perception_scope == Some(PerceptionScope::PrivateApp) {
-            if let Ok(Some(target)) = self.driver.active_app_identity() {
-                *self.private_target.lock().unwrap() = Some(target);
+        if need_private_bind {
+            let candidate = self
+                .driver
+                .active_app_identity()
+                .ok()
+                .flatten()
+                .filter(|t| t.pid != std::process::id())
+                .or_else(|| {
+                    self.driver
+                        .list_running_apps()
+                        .ok()
+                        .and_then(|apps| apps.into_iter().next())
+                });
+            if let Some(target) = candidate {
+                *self.private_target.lock().unwrap() = Some(target.clone());
+                let mut st = self.state.lock().unwrap();
+                st.bound_target = Some(target.clone());
+                st.privacy_label =
+                    format_privacy_label(st.perception_scope, &st.provider, Some(&target));
             }
         }
         let _ = self.send_envelope(MessageType::SessionSetConfig, &cfg);
@@ -490,10 +530,49 @@ impl OpenfallCore {
             return Ok(None);
         }
         let mut guard = self.private_target.lock().unwrap();
+        let mut newly_bound: Option<PrivateTarget> = None;
         if guard.is_none() {
-            *guard = self.driver.active_app_identity()?;
+            let active = self
+                .driver
+                .active_app_identity()?
+                .filter(|t| t.pid != std::process::id());
+            let picked = match active {
+                Some(t) => Some(t),
+                None => self.driver.list_running_apps()?.into_iter().next(),
+            };
+            if let Some(t) = picked {
+                *guard = Some(t.clone());
+                newly_bound = Some(t);
+            }
         }
-        Ok(guard.clone())
+        let bound = guard.clone();
+        drop(guard);
+        if let Some(t) = newly_bound {
+            {
+                let mut st = self.state.lock().unwrap();
+                st.bound_target = Some(t.clone());
+                st.privacy_label =
+                    format_privacy_label(st.perception_scope, &st.provider, Some(&t));
+            }
+            self.emit_state_sync();
+        }
+        Ok(bound)
+    }
+
+    pub fn select_private_target(&self, target: Option<PrivateTarget>) -> Result<(), String> {
+        *self.private_target.lock().unwrap() = target.clone();
+        {
+            let mut st = self.state.lock().unwrap();
+            st.bound_target = target.clone();
+            st.privacy_label =
+                format_privacy_label(st.perception_scope, &st.provider, target.as_ref());
+        }
+        self.emit_state_sync();
+        Ok(())
+    }
+
+    pub fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, String> {
+        self.driver.list_running_apps().map_err(|e| e.to_string())
     }
 
     pub fn capture_and_send_perception(&self) -> Result<(), String> {

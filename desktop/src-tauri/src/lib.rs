@@ -323,6 +323,9 @@ fn save_secret(
         .set_secret(&key_name, &value)
         .map_err(|e| scrub_secrets(&e.to_string()))?;
     state.refresh_configured_secrets();
+    if std::env::var("OPENFALL_NO_SPAWN_BRAIN").as_deref() != Ok("1") {
+        let _ = state.supervisor.restart(state.secrets.as_ref());
+    }
     Ok(())
 }
 
@@ -333,6 +336,9 @@ fn delete_secret(state: State<'_, Arc<ManagedApp>>, key_name: String) -> Result<
         .delete_secret(&key_name)
         .map_err(|e| scrub_secrets(&e.to_string()))?;
     state.refresh_configured_secrets();
+    if std::env::var("OPENFALL_NO_SPAWN_BRAIN").as_deref() != Ok("1") {
+        let _ = state.supervisor.restart(state.secrets.as_ref());
+    }
     Ok(())
 }
 
@@ -342,6 +348,21 @@ fn list_secrets(state: State<'_, Arc<ManagedApp>>) -> Result<Vec<String>, String
         .secrets
         .list_configured_keys()
         .map_err(|e| scrub_secrets(&e.to_string()))
+}
+
+#[tauri::command]
+fn list_running_apps(
+    state: State<'_, Arc<ManagedApp>>,
+) -> Result<Vec<driver::PrivateTarget>, String> {
+    state.core.list_running_apps()
+}
+
+#[tauri::command]
+fn select_private_target(
+    state: State<'_, Arc<ManagedApp>>,
+    target: Option<driver::PrivateTarget>,
+) -> Result<(), String> {
+    state.core.select_private_target(target)
 }
 
 #[tauri::command]
@@ -963,6 +984,8 @@ pub fn run() {
             save_secret,
             delete_secret,
             list_secrets,
+            list_running_apps,
+            select_private_target,
             set_confirm_pill_bounds,
             list_onnx_models,
             download_onnx_model,

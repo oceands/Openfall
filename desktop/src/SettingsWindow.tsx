@@ -45,12 +45,16 @@ export const SettingsWindow: React.FC = () => {
   const configuredSecrets = useOpenfallStore((s) => s.configured_secrets);
   const onnxModelsInfo = useOpenfallStore((s) => s.onnxModelsInfo);
   const routines = useOpenfallStore((s) => s.routines);
+  const boundTarget = useOpenfallStore((s) => s.bound_target);
+  const runningApps = useOpenfallStore((s) => s.runningApps);
 
   const setConfig = useOpenfallStore((s) => s.setConfig);
   const setMode = useOpenfallStore((s) => s.setMode);
   const saveSecret = useOpenfallStore((s) => s.saveSecret);
   const deleteSecret = useOpenfallStore((s) => s.deleteSecret);
   const listSecrets = useOpenfallStore((s) => s.listSecrets);
+  const listRunningApps = useOpenfallStore((s) => s.listRunningApps);
+  const selectPrivateTarget = useOpenfallStore((s) => s.selectPrivateTarget);
   const listOnnxModels = useOpenfallStore((s) => s.listOnnxModels);
   const downloadOnnxModel = useOpenfallStore((s) => s.downloadOnnxModel);
   const removeOnnxModel = useOpenfallStore((s) => s.removeOnnxModel);
@@ -65,7 +69,8 @@ export const SettingsWindow: React.FC = () => {
     void listSecrets().catch(() => {});
     void listOnnxModels().catch(() => {});
     void listRoutines().catch(() => {});
-  }, [listSecrets, listOnnxModels, listRoutines]);
+    void listRunningApps().catch(() => {});
+  }, [listSecrets, listOnnxModels, listRoutines, listRunningApps]);
 
   const handleSaveSecret = async (keyName: string) => {
     const val = (secretInputs[keyName] || "").trim();
@@ -258,6 +263,63 @@ export const SettingsWindow: React.FC = () => {
                 <option value="fullscreen_pixels">fullscreen_pixels</option>
                 <option value="private_app">private_app</option>
               </select>
+            </div>
+            <div className="field-group">
+              <label className="field-label" htmlFor="set-target-app">
+                Target App (Private / Background)
+              </label>
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <select
+                  id="set-target-app"
+                  className="select"
+                  value={
+                    boundTarget
+                      ? `${boundTarget.pid}:${boundTarget.start_time_ns}`
+                      : ""
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      void selectPrivateTarget(null);
+                      return;
+                    }
+                    const found =
+                      runningApps.find(
+                        (app) => `${app.pid}:${app.start_time_ns}` === val
+                      ) ?? null;
+                    void selectPrivateTarget(found);
+                  }}
+                >
+                  <option value="">Auto (last active non-Openfall app)</option>
+                  {boundTarget &&
+                    !runningApps.some(
+                      (app) =>
+                        app.pid === boundTarget.pid &&
+                        app.start_time_ns === boundTarget.start_time_ns
+                    ) && (
+                      <option
+                        value={`${boundTarget.pid}:${boundTarget.start_time_ns}`}
+                      >
+                        {boundTarget.app_name} (PID {boundTarget.pid})
+                      </option>
+                    )}
+                  {runningApps.map((app) => (
+                    <option
+                      key={`${app.pid}:${app.start_time_ns}`}
+                      value={`${app.pid}:${app.start_time_ns}`}
+                    >
+                      {app.app_name} (PID {app.pid})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => void listRunningApps()}
+                >
+                  Refresh
+                </button>
+              </div>
             </div>
           </div>
         </div>

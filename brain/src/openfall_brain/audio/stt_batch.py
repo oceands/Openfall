@@ -1,10 +1,11 @@
-"""Batch STT fallback and loopback ``whisper.cpp`` HTTP client."""
+"""Batch and cloud STT adapters (OpenAI, Gemini, and loopback ``whisper.cpp``)."""
 
 from __future__ import annotations
 
+import base64
 import io
-import wave
 from typing import Callable
+import wave
 
 import httpx
 
@@ -20,6 +21,116 @@ def pcm16_to_wav_bytes(pcm16_bytes: bytes, sample_rate: int = 16_000, channels: 
         wf.setframerate(sample_rate)
         wf.writeframes(pcm16_bytes)
     return buf.getvalue()
+
+
+class OpenAiSttClient:
+    """Zero-SDK HTTP client for OpenAI ``/v1/audio/transcriptions``."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gpt-4o-mini-transcribe",
+        base_url: str = "https://api.openai.com/v1",
+        client: httpx.AsyncClient | None = None,
+        timeout_sec: float = 30.0,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise ValueError("Missing API key for OpenAI STT")
+        self.api_key = api_key.strip()
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self._external_client = client
+        self.timeout_sec = timeout_sec
+
+    async def transcribe_pcm(self, pcm16_bytes: bytes, sample_rate: int = 16_000) -> str:
+        if not pcm16_bytes:
+            return ""
+        wav_bytes = pcm16_to_wav_bytes(pcm16_bytes, sample_rate=sample_rate)
+        url = f"{self.base_url}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        files = {"file": ("audio.wav", wav_bytes, "audio/wav")}
+        data = {"model": self.model}
+
+        async def _post(client: httpx.AsyncClient) -> str:
+            resp = await client.post(url, headers=headers, files=files, data=data)
+            resp.raise_for_status()
+            payload = resp.json()
+            return str(payload.get("text", "")).strip()
+
+        if self._external_client is not None:
+            return await _post(self._external_client)
+        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+            return await _post(client)
+
+
+class GeminiSttClient:
+    """Zero-SDK HTTP client for Gemini audio transcription via ``generateContent``."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        base_url: str = "https://generativelanguage.googleapis.com/v1beta",
+        client: httpx.AsyncClient | None = None,
+        timeout_sec: float = 30.0,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise ValueError("Missing API key for Gemini STT")
+        self.api_key = api_key.strip()
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self._external_client = client
+        self.timeout_sec = timeout_sec
+
+    async def transcribe_pcm(self, pcm16_bytes: bytes, sample_rate: int = 16_000) -> str:
+        if not pcm16_bytes:
+            return ""
+        wav_bytes = pcm16_to_wav_bytes(pcm16_bytes, sample_rate=sample_rate)
+        audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+        url = f"{self.base_url}/models/{self.model}:generateContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+        body = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "text": (
+                                "Transcribe the spoken audio verbatim. "
+                                "Return only the transcript text with no commentary."
+                            )
+                        },
+                        {
+                            "inlineData": {
+                                "mimeType": "audio/wav",
+                                "data": audio_b64,
+                            }
+                        },
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.0},
+        }
+
+        async def _post(client: httpx.AsyncClient) -> str:
+            resp = await client.post(url, headers=headers, json=body)
+            resp.raise_for_status()
+            payload = resp.json()
+            candidates = payload.get("candidates") or []
+            if not candidates:
+                return ""
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            return "".join(str(p.get("text", "")) for p in parts if "text" in p).strip()
+
+        if self._external_client is not None:
+            return await _post(self._external_client)
+        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+            return await _post(client)
 
 
 class WhisperCppClient:
@@ -56,21 +167,70 @@ class WhisperCppClient:
 
 
 class BatchSttEngine:
-    """Batch STT fallback supporting ``whisper.cpp`` loopback or an injectable callback."""
+    """STT engine supporting OpenAI, Gemini, loopback ``whisper.cpp``, or a callback."""
 
     def __init__(
         self,
         *,
+        backend: str = "auto",
         whisper_cpp_url: str = "http://127.0.0.1:8080/inference",
+        openai_api_key: str | None = None,
+        gemini_api_key: str | None = None,
+        openai_base_url: str = "https://api.openai.com/v1",
+        gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta",
+        openai_model: str = "gpt-4o-mini-transcribe",
+        gemini_model: str = "gemini-2.5-flash",
         http_client: httpx.AsyncClient | None = None,
         fallback_transcriber: Callable[[bytes, int], str] | None = None,
     ) -> None:
+        self.backend = (backend or "auto").strip().lower()
         self.whisper_client = WhisperCppClient(url=whisper_cpp_url, client=http_client)
+        self.openai_client = (
+            OpenAiSttClient(
+                api_key=openai_api_key,
+                model=openai_model,
+                base_url=openai_base_url,
+                client=http_client,
+            )
+            if openai_api_key and openai_api_key.strip()
+            else None
+        )
+        self.gemini_client = (
+            GeminiSttClient(
+                api_key=gemini_api_key,
+                model=gemini_model,
+                base_url=gemini_base_url,
+                client=http_client,
+            )
+            if gemini_api_key and gemini_api_key.strip()
+            else None
+        )
         self._fallback = fallback_transcriber
+
+    def has_cloud_backend(self) -> bool:
+        return self.openai_client is not None or self.gemini_client is not None
 
     async def transcribe(self, pcm16_bytes: bytes, sample_rate: int = 16_000) -> str:
         if not pcm16_bytes:
             return ""
         if self._fallback is not None:
             return self._fallback(pcm16_bytes, sample_rate).strip()
+
+        mode = self.backend
+        if mode.startswith("openai"):
+            if self.openai_client is None:
+                raise RuntimeError("OpenAI STT selected but OPENAI_API_KEY is not configured")
+            return await self.openai_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        if mode.startswith("gemini"):
+            if self.gemini_client is None:
+                raise RuntimeError("Gemini STT selected but GEMINI_API_KEY is not configured")
+            return await self.gemini_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        if mode in {"whisper_cpp", "whisper.cpp"}:
+            return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+
+        # Auto / batch / streaming: prefer configured cloud STT, else loopback whisper.cpp
+        if self.openai_client is not None:
+            return await self.openai_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        if self.gemini_client is not None:
+            return await self.gemini_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
         return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)

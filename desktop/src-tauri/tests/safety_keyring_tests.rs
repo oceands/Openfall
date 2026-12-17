@@ -289,3 +289,37 @@ fn test_double_esc_detector_window() {
     assert!(!det.record_esc_at(t0 + Duration::from_millis(1000)));
     assert!(!det.record_esc_at(t0 + Duration::from_millis(1450)));
 }
+
+#[test]
+fn test_secret_updates_propagate_to_supervisor_launch_env() {
+    let store = MemorySecretStore::new();
+    let cfg = BrainLaunchConfig::default();
+    let sup = BrainSupervisor::new(cfg.clone()).unwrap();
+
+    let cmd_before = sup.build_serve_command(&store).unwrap();
+    let has_openai_before = cmd_before
+        .get_envs()
+        .any(|(k, _)| k == "OPENAI_API_KEY");
+    assert!(!has_openai_before);
+
+    store.set_secret("OPENAI_API_KEY", "sk-reloaded-999").unwrap();
+    let cmd_after = sup.build_serve_command(&store).unwrap();
+    let openai_after = cmd_after
+        .get_envs()
+        .find(|(k, _)| *k == "OPENAI_API_KEY")
+        .and_then(|(_, v)| v);
+    assert_eq!(
+        openai_after,
+        Some(std::ffi::OsStr::new("sk-reloaded-999"))
+    );
+
+    store.delete_secret("OPENAI_API_KEY").unwrap();
+    let cmd_deleted = sup.build_serve_command(&store).unwrap();
+    let has_openai_deleted = cmd_deleted
+        .get_envs()
+        .any(|(k, _)| k == "OPENAI_API_KEY");
+    assert!(!has_openai_deleted);
+
+    // Ensure stop/restart symbol compiles cleanly when Brain wasn't started.
+    sup.stop();
+}

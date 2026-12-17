@@ -289,6 +289,13 @@ impl BrainSupervisor {
             let _ = h.join();
         }
     }
+
+    /// Stops any running Brain subprocess cleanly and spawns a fresh instance
+    /// using the latest secrets from `secrets`.
+    pub fn restart(&self, secrets: &dyn SecretStore) -> Result<(), BrainSupervisorError> {
+        self.stop();
+        self.start(secrets)
+    }
 }
 
 impl Drop for BrainSupervisor {

@@ -3,10 +3,14 @@ use crate::driver::{DriverError, PrivateTarget};
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
+    use std::collections::HashSet;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
+    use std::sync::{Mutex, OnceLock};
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HWND};
+    use windows::Win32::Foundation::{
+        CloseHandle, BOOL, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HWND, LPARAM, RECT,
+    };
     use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
     use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::System::Threading::{
@@ -14,8 +18,16 @@ mod imp {
         PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     };
+
+    type CachedWindow = (isize, PrivateTarget, String, bool);
+    static LAST_NON_SELF_WINDOW: OnceLock<Mutex<Option<CachedWindow>>> = OnceLock::new();
+
+    pub fn is_own_process(pid: u32) -> bool {
+        pid == std::process::id()
+    }
 
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard {
@@ -49,11 +61,11 @@ mod imp {
         }
     }
 
-    pub fn foreground_window_details() -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError>
-    {
+    pub fn inspect_hwnd(
+        hwnd: HWND,
+    ) -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError> {
         unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.0.is_null() {
+            if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
                 return Ok(None);
             }
             let mut pid: u32 = 0;
@@ -148,6 +160,150 @@ mod imp {
         }
     }
 
+    pub fn foreground_window_details(
+    ) -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        let details = inspect_hwnd(hwnd)?;
+        if let Some((h, ref target, ref title, elevated)) = details {
+            if !is_own_process(target.pid) {
+                let lock = LAST_NON_SELF_WINDOW.get_or_init(|| Mutex::new(None));
+                *lock.lock().unwrap() =
+                    Some((h.0 as isize, target.clone(), title.clone(), elevated));
+            }
+        }
+        Ok(details)
+    }
+
+    pub fn target_or_last_non_self_window(
+    ) -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError> {
+        if let Some(fg) = foreground_window_details()? {
+            if !is_own_process(fg.1.pid) {
+                return Ok(Some(fg));
+            }
+        }
+        if let Some(lock) = LAST_NON_SELF_WINDOW.get() {
+            let cached = lock.lock().unwrap().clone();
+            if let Some((raw, expected, _, _)) = cached {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                if let Some(live) = inspect_hwnd(hwnd)? {
+                    if live.1.pid == expected.pid
+                        && (expected.start_time_ns == 0
+                            || live.1.start_time_ns == expected.start_time_ns)
+                    {
+                        return Ok(Some(live));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    unsafe extern "system" fn enum_visible_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = &mut *(lparam.0 as *mut Vec<HWND>);
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            list.push(hwnd);
+        }
+        BOOL(1)
+    }
+
+    fn collect_visible_hwnds() -> Vec<HWND> {
+        let mut hwnds: Vec<HWND> = Vec::new();
+        unsafe {
+            let ptr = &mut hwnds as *mut Vec<HWND> as isize;
+            let _ = EnumWindows(Some(enum_visible_windows_proc), LPARAM(ptr));
+        }
+        hwnds
+    }
+
+    pub fn list_running_apps() -> Result<Vec<PrivateTarget>, DriverError> {
+        let mut seen: HashSet<(u32, u64)> = HashSet::new();
+        let mut targets = Vec::new();
+        for hwnd in collect_visible_hwnds() {
+            let Ok(Some((_, target, title, _))) = inspect_hwnd(hwnd) else {
+                continue;
+            };
+            if is_own_process(target.pid) || title.trim().is_empty() {
+                continue;
+            }
+            if seen.insert((target.pid, target.start_time_ns)) {
+                targets.push(target);
+                if targets.len() >= 50 {
+                    break;
+                }
+            }
+        }
+        Ok(targets)
+    }
+
+    fn target_matches(expected: &PrivateTarget, actual: &PrivateTarget) -> bool {
+        if expected.pid != actual.pid {
+            return false;
+        }
+        if expected.start_time_ns != 0
+            && actual.start_time_ns != 0
+            && expected.start_time_ns != actual.start_time_ns
+        {
+            return false;
+        }
+        true
+    }
+
+    pub fn find_window_for_target(
+        expected: &PrivateTarget,
+    ) -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError> {
+        if let Some(fg) = foreground_window_details()? {
+            if target_matches(expected, &fg.1) {
+                return Ok(Some(fg));
+            }
+        }
+        if let Some(lock) = LAST_NON_SELF_WINDOW.get() {
+            let cached = lock.lock().unwrap().clone();
+            if let Some((raw, _, _, _)) = cached {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                if let Some(live) = inspect_hwnd(hwnd)? {
+                    if target_matches(expected, &live.1) {
+                        return Ok(Some(live));
+                    }
+                }
+            }
+        }
+        for hwnd in collect_visible_hwnds() {
+            if let Ok(Some(live)) = inspect_hwnd(hwnd) {
+                if target_matches(expected, &live.1) {
+                    return Ok(Some(live));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn visible_window_rects_for_pid(pid: u32) -> Vec<(i32, i32, i32, i32)> {
+        let mut rects = Vec::new();
+        for hwnd in collect_visible_hwnds() {
+            let mut win_pid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+            }
+            if win_pid == pid {
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                {
+                    rects.push((rect.left, rect.top, rect.right, rect.bottom));
+                }
+            }
+        }
+        rects
+    }
+
     fn check_process_elevation(proc_handle: HANDLE) -> bool {
         unsafe {
             let mut token = HANDLE::default();
@@ -194,4 +350,19 @@ pub fn active_app_identity() -> Result<Option<PrivateTarget>, DriverError> {
     Err(DriverError::PlatformUnavailable(
         "Windows process module unavailable on this OS".to_string(),
     ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_own_process(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_running_apps() -> Result<Vec<PrivateTarget>, DriverError> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn visible_window_rects_for_pid(_pid: u32) -> Vec<(i32, i32, i32, i32)> {
+    Vec::new()
 }

@@ -104,6 +104,7 @@ class BrainConfig:
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     telemetry_path: str | None = None
     confirm_timeout_sec: int = 30
+    max_plan_turns: int = 6
     _session_token_override: str | None = field(default=None, init=False, repr=False, compare=False)
     _extra_ignored: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
@@ -115,6 +116,7 @@ class BrainConfig:
         self.whisper_cpp_url = validate_loopback_url(self.whisper_cpp_url)
         self.ollama_base_url = validate_loopback_url(self.ollama_base_url)
         self.lmstudio_base_url = validate_loopback_url(self.lmstudio_base_url)
+        self.max_plan_turns = max(1, int(self.max_plan_turns))
 
     @property
     def session_token(self) -> str | None:
@@ -187,6 +189,7 @@ def load_config(config_path: Path | None = None) -> BrainConfig:
         "openrouter_base_url",
         "telemetry_path",
         "confirm_timeout_sec",
+        "max_plan_turns",
     }
     kwargs: dict[str, Any] = {k: v for k, v in raw.items() if k in allowed_fields}
 
@@ -206,6 +209,7 @@ def load_config(config_path: Path | None = None) -> BrainConfig:
         "OPENFALL_LMSTUDIO_BASE_URL": ("lmstudio_base_url", str),
         "OPENFALL_TELEMETRY_PATH": ("telemetry_path", str),
         "OPENFALL_CONFIRM_TIMEOUT_SEC": ("confirm_timeout_sec", int),
+        "OPENFALL_MAX_PLAN_TURNS": ("max_plan_turns", int),
     }
     for env_key, (attr, caster) in env_map.items():
         val = os.environ.get(env_key)

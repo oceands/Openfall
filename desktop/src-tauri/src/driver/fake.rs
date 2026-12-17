@@ -307,4 +307,14 @@ impl OsDriver for FakeDriver {
     fn active_app_identity(&self) -> Result<Option<PrivateTarget>, DriverError> {
         Ok(self.active_target.lock().unwrap().clone())
     }
+
+    fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, DriverError> {
+        Ok(self
+            .active_target
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect())
+    }
 }

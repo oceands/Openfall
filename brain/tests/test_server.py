@@ -321,7 +321,7 @@ async def test_session_handle_text_stt_backend_wiring_and_live_callbacks(monkeyp
 
     await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "streaming"}))
     assert session.streaming_stt.stt_engine == "streaming"
-    assert session.streaming_stt._recognizer is None
+    assert session.streaming_stt._recognizer is not None
 
     # Live client receives mode, context, on_confirm_request, and on_tool_execute
     captured_kwargs: dict[str, Any] = {}
@@ -348,4 +348,94 @@ async def test_session_handle_text_stt_backend_wiring_and_live_callbacks(monkeyp
     assert captured_kwargs["context"] is not None
     assert callable(captured_kwargs["on_confirm_request"])
     assert callable(captured_kwargs["on_tool_execute"])
+    await session.close()
+
+
+class _TwoTurnProvider(LlmProvider):
+    name = "two_turn_test"
+
+    def __init__(self) -> None:
+        super().__init__(model="multi")
+        self.seen_prompts: list[str] = []
+
+    async def stream_plan_lines(
+        self, prompt: str, perception: dict[str, Any] | None = None
+    ) -> AsyncIterator[str]:
+        self.seen_prompts.append(prompt)
+        if len(self.seen_prompts) == 1:
+            yield "CLICK 100 200"
+        else:
+            yield 'TYPE "hello"'
+            yield 'DONE "multi-turn complete"'
+
+    async def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        del prompt, schema
+        return {"route": "plan", "confidence": 1.0, "rationale": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_multi_turn_planner_waits_for_action_result_and_replans() -> None:
+    provider = _TwoTurnProvider()
+    cfg = BrainConfig(max_plan_turns=4)
+    emitted: list[dict[str, Any]] = []
+    session = BrainSession(
+        config=cfg,
+        emit=lambda msg: emitted.append(msg),
+        provider_override=provider,
+    )
+    await session.handle_envelope(_hello())
+    await session.handle_envelope(make_envelope("user.text", {"text": "search docs"}))
+
+    # Wait for Turn 1 action.command
+    for _ in range(60):
+        if any(m["type"] == "action.command" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    first_cmd = next(m for m in emitted if m["type"] == "action.command")
+    assert first_cmd["payload"]["command"]["kind"] == "click"
+    action_id = first_cmd["payload"]["action_id"]
+
+    # Send action.result + fresh frame meta to unblock Turn 2 immediately
+    await session.handle_envelope(
+        make_envelope(
+            "action.result",
+            {
+                "action_id": action_id,
+                "task_id": first_cmd["payload"]["task_id"],
+                "ok": True,
+                "executed": True,
+                "mode": "background",
+                "message": "clicked search box",
+                "duration_ms": 4.2,
+            },
+        )
+    )
+    await session.handle_envelope(
+        make_envelope(
+            "perception.frame_meta",
+            {
+                "frame_seq": 2,
+                "width": 1280,
+                "height": 720,
+                "scope": "fullscreen_pixels",
+                "is_elevated_admin": False,
+                "frame_hash": "deadbeef02",
+                "filtered_animated_banner": False,
+            },
+        )
+    )
+
+    for _ in range(80):
+        if any(
+            m["type"] == "action.command" and m["payload"]["command"]["kind"] == "done"
+            for m in emitted
+        ):
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(provider.seen_prompts) == 2
+    assert "clicked search box" in provider.seen_prompts[1]
+    kinds = [m["payload"]["command"]["kind"] for m in emitted if m["type"] == "action.command"]
+    assert kinds == ["click", "type", "done"]
     await session.close()

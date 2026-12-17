@@ -100,7 +100,10 @@ class BrainSession:
         self._active_task: asyncio.Task[None] | None = None
         self._active_task_id: str | None = None
         self._current_prompt: str = ""
+        self._last_dispatched_action_id: str | None = None
         self._pending_confirms: dict[str, asyncio.Future[bool]] = {}
+        self._pending_action_results: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._perception_event = asyncio.Event()
         self._live_client: Any = None
         self._closed = False
 
@@ -175,22 +178,14 @@ class BrainSession:
         return DecideRouter(decide_model=self.decide_model_name, config=self.config)
 
     def _build_stt_recognizer(self, stt_backend: str) -> PartialRecognizer | None:
-        backend = stt_backend.strip().lower()
-        if backend in {"batch", "whisper_cpp", "whisper.cpp"}:
-            batch_engine = BatchSttEngine(whisper_cpp_url=self.config.whisper_cpp_url)
-
-            async def _batch_recognize(pcm_bytes: bytes, sample_rate: int, is_final: bool) -> str:
-                if not is_final:
-                    return ""
-                return await batch_engine.transcribe(pcm_bytes, sample_rate=sample_rate)
-
-            return _batch_recognize
+        raw_backend = stt_backend.strip()
+        backend = raw_backend.lower()
 
         onnx_models = {"parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"}
         if backend == "onnx" or backend.startswith("onnx:") or backend in onnx_models:
             model_key: str | None = None
             if backend.startswith("onnx:"):
-                model_key = stt_backend.split(":", 1)[1].strip() or None
+                model_key = raw_backend.split(":", 1)[1].strip() or None
             elif backend in onnx_models:
                 model_key = backend
 
@@ -205,6 +200,44 @@ class BrainSession:
                 )
 
             return _onnx_recognize
+
+        if (
+            backend in {"streaming", "auto", "batch", "whisper_cpp", "whisper.cpp", "openai", "gemini"}
+            or backend.startswith("openai:")
+            or backend.startswith("gemini:")
+        ):
+            openai_model = "gpt-4o-mini-transcribe"
+            gemini_model = "gemini-2.5-flash"
+            engine_mode = backend
+            if backend.startswith("openai:"):
+                engine_mode = "openai"
+                openai_model = raw_backend.split(":", 1)[1].strip() or openai_model
+            elif backend.startswith("gemini:"):
+                engine_mode = "gemini"
+                gemini_model = raw_backend.split(":", 1)[1].strip() or gemini_model
+
+            batch_engine = BatchSttEngine(
+                backend=engine_mode,
+                whisper_cpp_url=self.config.whisper_cpp_url,
+                openai_api_key=self.config.get_api_key("openai"),
+                gemini_api_key=self.config.get_api_key("gemini"),
+                openai_base_url=self.config.openai_base_url,
+                gemini_base_url=self.config.gemini_base_url,
+                openai_model=openai_model,
+                gemini_model=gemini_model,
+            )
+
+            async def _stt_recognize(pcm_bytes: bytes, sample_rate: int, is_final: bool) -> str:
+                if not is_final:
+                    if backend == "streaming" and batch_engine.has_cloud_backend() and len(pcm_bytes) >= sample_rate:
+                        try:
+                            return await batch_engine.transcribe(pcm_bytes, sample_rate=sample_rate)
+                        except Exception:
+                            return ""
+                    return ""
+                return await batch_engine.transcribe(pcm_bytes, sample_rate=sample_rate)
+
+            return _stt_recognize
 
         return None
 
@@ -232,6 +265,10 @@ class BrainSession:
             if not fut.done():
                 fut.set_result(False)
             self._pending_confirms.pop(cid, None)
+        for aid, afut in list(self._pending_action_results.items()):
+            if not afut.done():
+                afut.cancel()
+            self._pending_action_results.pop(aid, None)
 
         task = self._active_task
         if task is not None and not task.done():
@@ -380,6 +417,7 @@ class BrainSession:
 
         if msg_type == "perception.frame_meta":
             self.latest_frame_meta = dict(payload)
+            self._perception_event.set()
             if payload.get("is_elevated_admin"):
                 await self._emit(
                     make_status_update(
@@ -401,6 +439,7 @@ class BrainSession:
                 sanitized_elements.append(cleaned)
             sanitized_tree["elements"] = sanitized_elements
             self.latest_a11y_tree = sanitized_tree
+            self._perception_event.set()
             if payload.get("is_elevated_admin"):
                 await self._emit(
                     make_status_update(
@@ -438,6 +477,10 @@ class BrainSession:
             return True
 
         if msg_type == "action.result":
+            aid = str(payload.get("action_id", ""))
+            fut = self._pending_action_results.pop(aid, None)
+            if fut is not None and not fut.done():
+                fut.set_result(dict(payload))
             if payload.get("human_takeover"):
                 await self.cancel_active_task(reason="human_takeover")
             return True
@@ -524,7 +567,19 @@ class BrainSession:
             self.streaming_stt.start_ptt()
             await self._emit(make_cursor_state(session_id=self.session_id, state=CursorState.LISTENING))
         elif state in {"ptt_stop", "vad_speech_end"}:
-            chunk = await self.streaming_stt.stop_ptt()
+            try:
+                chunk = await self.streaming_stt.stop_ptt()
+            except Exception as exc:
+                await self._emit(
+                    make_error(
+                        code="stt_failed",
+                        message=scrub_text(str(exc)),
+                        fatal=False,
+                        session_id=self.session_id,
+                    )
+                )
+                await self._emit(make_cursor_state(session_id=self.session_id, state=CursorState.IDLE))
+                return
             if chunk is not None and chunk.text:
                 await self._emit(
                     make_transcript_partial(
@@ -832,6 +887,7 @@ class BrainSession:
             return False
 
         action_id = f"act_{uuid.uuid4().hex[:10]}"
+        self._last_dispatched_action_id = None
         confirm_id: str | None = None
         if decision.requires_confirm:
             confirm_id = await self._await_confirmation(
@@ -864,6 +920,11 @@ class BrainSession:
                         interrupt=False,
                     )
                 )
+
+        if self._emit_cb is not None and kind not in {"say", "done", "abort"}:
+            loop = asyncio.get_running_loop()
+            self._pending_action_results[action_id] = loop.create_future()
+            self._last_dispatched_action_id = action_id
 
         cursor_x = (
             (target_bounds["x"] + target_bounds["w"] / 2.0)
@@ -899,6 +960,42 @@ class BrainSession:
             )
         )
         return True
+
+    async def _await_turn_feedback(
+        self,
+        action_ids: list[str],
+        *,
+        timeout_sec: float = 0.6,
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        futs = [
+            (aid, self._pending_action_results[aid])
+            for aid in action_ids
+            if aid in self._pending_action_results
+        ]
+        if futs:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*(f for _, f in futs), return_exceptions=True),
+                    timeout=timeout_sec,
+                )
+            except asyncio.TimeoutError:
+                pass
+            for aid, fut in futs:
+                self._pending_action_results.pop(aid, None)
+                if fut.done() and not fut.cancelled():
+                    try:
+                        results.append(fut.result())
+                    except Exception:
+                        pass
+
+        # Give the client a brief window to stream a fresh post-action perception frame.
+        if self._emit_cb is not None:
+            try:
+                await asyncio.wait_for(self._perception_event.wait(), timeout=0.3)
+            except asyncio.TimeoutError:
+                pass
+        return results
 
     async def _run_routine_optional(self, routine_name: str, task_id: str) -> None:
         try:
@@ -1000,53 +1097,95 @@ class BrainSession:
                     await self._run_routine_optional(decision.routine_name, task_id)
                 clock.mark_first_plan_line()
             else:
-                # 3. Line-by-line streaming planner
+                # 3. Multi-turn Observe -> Act -> Wait -> Replan loop
                 provider = self._resolve_provider()
-                perception = self._build_perception_dict()
-                if decision.route == "guide":
-                    perception["mode"] = "guide"
-                a11y_elements = self._current_a11y_elements()
-
-                step_index = 0
+                max_turns = (
+                    1
+                    if getattr(provider, "name", "") == "demo"
+                    else max(1, int(getattr(self.config, "max_plan_turns", 6)))
+                )
+                turn_prompt = text
                 exec_total_ms = 0.0
-                async for line in provider.stream_plan_lines(text, perception):
-                    clock.mark_first_plan_line()
-                    parsed = parse_plan_line(line, a11y_elements=a11y_elements)
-                    if parsed is None:
-                        continue
-                    step_index += 1
-                    t_step_ns = time.perf_counter_ns()
-                    if isinstance(parsed, ParsedGuide):
-                        if parsed.annotation.get("kind") == "answer_card" and parsed.annotation.get("text"):
-                            last_summary = str(parsed.annotation["text"])
-                        await self._emit(
-                            make_cursor_state(
-                                session_id=self.session_id,
-                                state=CursorState.GUIDING,
+                history_lines: list[str] = []
+
+                for turn_idx in range(max_turns):
+                    perception = self._build_perception_dict()
+                    if decision.route == "guide":
+                        perception["mode"] = "guide"
+                    a11y_elements = self._current_a11y_elements()
+
+                    self._perception_event.clear()
+                    turn_action_ids: list[str] = []
+                    turn_commands: list[str] = []
+                    saw_terminal = False
+                    saw_mutating = False
+                    aborted_turn = False
+
+                    async for line in provider.stream_plan_lines(turn_prompt, perception):
+                        clock.mark_first_plan_line()
+                        parsed = parse_plan_line(line, a11y_elements=a11y_elements)
+                        if parsed is None:
+                            continue
+                        t_step_ns = time.perf_counter_ns()
+                        if isinstance(parsed, ParsedGuide):
+                            if parsed.annotation.get("kind") == "answer_card" and parsed.annotation.get("text"):
+                                last_summary = str(parsed.annotation["text"])
+                            await self._emit(
+                                make_cursor_state(
+                                    session_id=self.session_id,
+                                    state=CursorState.GUIDING,
+                                )
                             )
-                        )
-                        await self._emit(
-                            make_guide_annotate(
-                                session_id=self.session_id,
-                                clear_existing=False,
-                                annotations=[parsed.annotation],
+                            await self._emit(
+                                make_guide_annotate(
+                                    session_id=self.session_id,
+                                    clear_existing=False,
+                                    annotations=[parsed.annotation],
+                                )
                             )
-                        )
-                    elif isinstance(parsed, ParsedCommand):
-                        if parsed.command.get("kind") in {"say", "done"} and parsed.command.get("text"):
-                            last_summary = str(parsed.command["text"])
-                        ok = await self._dispatch_command(
-                            task_id=task_id,
-                            command=parsed.command,
-                            target_tag=parsed.target_tag,
-                            target_bounds=parsed.target_bounds,
-                            narration=parsed.narration,
-                        )
+                        elif isinstance(parsed, ParsedCommand):
+                            cmd_kind = str(parsed.command.get("kind", "")).lower()
+                            if cmd_kind in {"say", "done"} and parsed.command.get("text"):
+                                last_summary = str(parsed.command["text"])
+                            if cmd_kind in {"done", "abort"}:
+                                saw_terminal = True
+                            elif cmd_kind not in {"say", "wait"}:
+                                saw_mutating = True
+                            ok = await self._dispatch_command(
+                                task_id=task_id,
+                                command=parsed.command,
+                                target_tag=parsed.target_tag,
+                                target_bounds=parsed.target_bounds,
+                                narration=parsed.narration,
+                            )
+                            exec_total_ms += max(0.0, (time.perf_counter_ns() - t_step_ns) / 1_000_000.0)
+                            if not ok:
+                                aborted_turn = True
+                                break
+                            if self._last_dispatched_action_id:
+                                turn_action_ids.append(self._last_dispatched_action_id)
+                            turn_commands.append(line.strip())
+                            continue
                         exec_total_ms += max(0.0, (time.perf_counter_ns() - t_step_ns) / 1_000_000.0)
-                        if not ok:
-                            break
-                        continue
-                    exec_total_ms += max(0.0, (time.perf_counter_ns() - t_step_ns) / 1_000_000.0)
+
+                    if aborted_turn or saw_terminal or not saw_mutating or (turn_idx + 1 >= max_turns):
+                        break
+
+                    action_results = await self._await_turn_feedback(turn_action_ids)
+                    result_desc = ", ".join(
+                        f"{r.get('action_id')}: ok={r.get('ok')} msg={r.get('message', '')!r}"
+                        for r in action_results
+                    ) or "dispatched"
+                    history_lines.append(
+                        f"Turn {turn_idx + 1} executed [{'; '.join(turn_commands)}] -> {result_desc}"
+                    )
+                    turn_prompt = (
+                        f"Original goal: {text}\n"
+                        + "\n".join(history_lines)
+                        + "\nObserve the updated screen and emit the next DSL commands, "
+                        'or emit DONE "summary" if the goal is complete.'
+                    )
+
                 clock.set_stage_ms("t_exec_ms", exec_total_ms)
 
             clocks = clock.finish()

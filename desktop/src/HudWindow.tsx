@@ -33,6 +33,7 @@ export const HudWindow: React.FC = () => {
   const provider = useOpenfallStore((s) => s.provider);
   const perceptionScope = useOpenfallStore((s) => s.perception_scope);
   const privacyLabel = useOpenfallStore((s) => s.privacy_label);
+  const boundTarget = useOpenfallStore((s) => s.bound_target);
   const liveMode = useOpenfallStore((s) => s.live_mode);
   const statusState = useOpenfallStore((s) => s.status_state);
   const activeStep = useOpenfallStore((s) => s.active_step);
@@ -213,8 +214,10 @@ export const HudWindow: React.FC = () => {
   };
 
   const formattedPrivacy =
-    privacyLabel ||
-    `${perceptionScope === "private_app" ? "Private App" : "Screen"} -> ${provider}`;
+    perceptionScope === "private_app" && boundTarget?.app_name
+      ? `Private: ${boundTarget.app_name} -> ${provider}`
+      : privacyLabel ||
+        `${perceptionScope === "private_app" ? "Private App" : "Screen"} -> ${provider}`;
 
   const stepLabel =
     activeStep ||

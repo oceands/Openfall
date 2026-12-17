@@ -192,6 +192,12 @@ export interface AppNote {
   notes: string;
 }
 
+export interface PrivateTarget {
+  pid: number;
+  start_time_ns: number;
+  app_name: string;
+}
+
 export interface AppStateSnapshot {
   connected: boolean;
   session_id?: string;
@@ -219,6 +225,7 @@ export interface AppStateSnapshot {
   providers_available: string[];
   onnx_models: string[];
   voice_input_mode: "voice" | "text";
+  bound_target?: PrivateTarget | null;
   a11y_elements?: A11yElement[];
 }
 
@@ -304,6 +311,7 @@ const INITIAL_SNAPSHOT: AppStateSnapshot = {
   ],
   onnx_models: [],
   voice_input_mode: "voice",
+  bound_target: null,
   a11y_elements: [],
 };
 
@@ -337,6 +345,7 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   lastReply: string | null;
   onnxModelsInfo: OnnxModelInfo[];
   routines: RoutineSummary[];
+  runningApps: PrivateTarget[];
   permissions: PermissionStatus | null;
   initialized: boolean;
 
@@ -365,6 +374,8 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   saveSecret: (keyName: string, value: string) => Promise<string[]>;
   deleteSecret: (keyName: string) => Promise<string[]>;
   listSecrets: () => Promise<string[]>;
+  listRunningApps: () => Promise<PrivateTarget[]>;
+  selectPrivateTarget: (target: PrivateTarget | null) => Promise<void>;
   setConfirmPillBounds: (bounds: LogicalRect | null) => Promise<void>;
   listOnnxModels: () => Promise<OnnxModelInfo[]>;
   downloadOnnxModel: (modelKey: string) => Promise<OnnxModelInfo>;
@@ -397,6 +408,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   lastReply: null,
   onnxModelsInfo: DEFAULT_ONNX_MODELS,
   routines: [],
+  runningApps: [],
   permissions: null,
   initialized: false,
 
@@ -421,6 +433,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
         pttActive:
           snap.ptt_active !== undefined ? snap.ptt_active : prev.pttActive,
         active_confirm_id: snap.active_confirm_id ?? null,
+        bound_target: snap.bound_target ?? null,
         confirmRequest: nextConfirm,
         cursor: snap.cursor ? { ...prev.cursor, ...snap.cursor } : prev.cursor,
       };
@@ -575,6 +588,33 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
     );
     set({ configured_secrets: secrets });
     return secrets;
+  },
+
+  listRunningApps: async () => {
+    const apps = await safeInvoke<PrivateTarget[]>(
+      "list_running_apps",
+      undefined,
+      () => get().runningApps
+    );
+    set({ runningApps: apps });
+    return apps;
+  },
+
+  selectPrivateTarget: async (target) => {
+    set((s) => ({
+      bound_target: target,
+      privacy_label:
+        s.perception_scope === "private_app"
+          ? target
+            ? `Private: ${target.app_name} -> ${s.provider}`
+            : `Private App -> ${s.provider}`
+          : `Screen -> ${s.provider}`,
+    }));
+    await safeInvoke<void>(
+      "select_private_target",
+      { target },
+      () => undefined
+    );
   },
 
   setConfirmPillBounds: async (bounds) => {

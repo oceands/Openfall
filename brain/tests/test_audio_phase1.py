@@ -13,7 +13,12 @@ import httpx
 import pytest
 
 import openfall_brain.audio as audio_pkg
-from openfall_brain.audio.stt_batch import WhisperCppClient
+from openfall_brain.audio.stt_batch import (
+    BatchSttEngine,
+    GeminiSttClient,
+    OpenAiSttClient,
+    WhisperCppClient,
+)
 from openfall_brain.audio.stt_streaming import StreamingSttSession
 from openfall_brain.audio.tts import TtsSpeaker
 from openfall_brain.audio.vad import SAMPLES_PER_FRAME, EnergyFluxVad, VadConfig
@@ -114,3 +119,55 @@ async def test_tts_off_by_default_and_callback_when_enabled() -> None:
     tts_on = TtsSpeaker(enabled=True, callback=lambda txt, _: spoken.append(txt))
     assert await tts_on.speak("Ready") is True
     assert spoken == ["Ready"]
+
+
+@pytest.mark.asyncio
+async def test_openai_and_gemini_cloud_stt_and_auto_selection() -> None:
+    seen_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        if request.url.host == "api.openai.com":
+            assert request.headers.get("authorization") == "Bearer sk-openai-test"
+            assert b"gpt-4o-mini-transcribe" in request.content
+            return httpx.Response(200, json={"text": "open settings via openai"})
+        if request.url.host == "generativelanguage.googleapis.com":
+            assert request.headers.get("x-goog-api-key") == "gem-test-key"
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "open settings via gemini"}]}}]},
+            )
+        return httpx.Response(200, json={"text": "whisper local"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        oa = OpenAiSttClient(api_key="sk-openai-test", client=client)
+        assert await oa.transcribe_pcm(_tone_frame()) == "open settings via openai"
+
+        gm = GeminiSttClient(api_key="gem-test-key", client=client)
+        assert await gm.transcribe_pcm(_tone_frame()) == "open settings via gemini"
+
+        auto_oa = BatchSttEngine(
+            backend="auto",
+            openai_api_key="sk-openai-test",
+            gemini_api_key="gem-test-key",
+            http_client=client,
+        )
+        assert await auto_oa.transcribe(_tone_frame()) == "open settings via openai"
+
+        auto_gm = BatchSttEngine(
+            backend="auto",
+            gemini_api_key="gem-test-key",
+            http_client=client,
+        )
+        assert await auto_gm.transcribe(_tone_frame()) == "open settings via gemini"
+
+        auto_local = BatchSttEngine(backend="auto", http_client=client)
+        assert await auto_local.transcribe(_tone_frame()) == "whisper local"
+
+    assert seen_hosts == [
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "127.0.0.1",
+    ]

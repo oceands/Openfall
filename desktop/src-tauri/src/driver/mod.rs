@@ -83,6 +83,10 @@ pub trait OsDriver: Send + Sync {
     fn is_elevated_admin_foreground(&self) -> Result<bool, DriverError>;
 
     fn active_app_identity(&self) -> Result<Option<PrivateTarget>, DriverError>;
+
+    fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, DriverError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Fail-closed PrivateTarget verification: checks BOTH `pid` AND `start_time_ns`.

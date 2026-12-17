@@ -276,7 +276,7 @@ fn probe_cross_layer_ipc_command_and_event_parity() {
     let registered_cmds = extract_generate_handler_names(&lib_rs);
     let ts_invokes = extract_ts_safe_invokes(&store_ts);
 
-    assert_eq!(rust_cmds.len(), 24, "expected 24 #[tauri::command] handlers");
+    assert_eq!(rust_cmds.len(), 26, "expected 26 #[tauri::command] handlers");
     for cmd_name in rust_cmds.keys() {
         assert!(
             registered_cmds.contains(cmd_name),

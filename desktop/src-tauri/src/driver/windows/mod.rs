@@ -44,20 +44,11 @@ impl OsDriver for WindowsDriver {
         scope: PerceptionScope,
         target: Option<&PrivateTarget>,
     ) -> Result<PerceptionSnapshot, DriverError> {
-        let fg = process::foreground_window_details()?;
-        let actual_target = fg.as_ref().map(|(_, t, _, _)| t);
-
-        if scope == PerceptionScope::PrivateApp {
-            let expected = target.ok_or_else(|| DriverError::TargetMismatch {
-                expected: "<required private target>".to_string(),
-                actual: "<none>".to_string(),
-            })?;
-            check_target_match(expected, actual_target)?;
-        }
-
         let seq = self.frame_seq.fetch_add(1, Ordering::SeqCst);
 
         if scope == PerceptionScope::FullscreenPixels {
+            let fg = process::foreground_window_details()?;
+            let actual_target = fg.as_ref().map(|(_, t, _, _)| t);
             let (w, h, rgba) = capture::capture_screen_rgba()?;
             let processed = self.pipeline.lock().unwrap().process_rgba(w, h, &rgba)?;
             let is_elevated = fg.as_ref().map(|(_, _, _, e)| *e).unwrap_or(false);
@@ -84,20 +75,32 @@ impl OsDriver for WindowsDriver {
             });
         }
 
-        let (hwnd, fg_target, window_title, is_elevated) = fg.ok_or_else(|| {
-            DriverError::TargetMismatch {
-                expected: target.map(|t| t.app_name.clone()).unwrap_or_default(),
-                actual: "<no foreground window>".to_string(),
-            }
+        let expected = target.ok_or_else(|| DriverError::TargetMismatch {
+            expected: "<required private target>".to_string(),
+            actual: "<none>".to_string(),
         })?;
+        let resolved = process::find_window_for_target(expected)?;
+        check_target_match(expected, resolved.as_ref().map(|(_, t, _, _)| t))?;
+        let (hwnd, fg_target, window_title, is_elevated) =
+            resolved.ok_or_else(|| DriverError::TargetMismatch {
+                expected: expected.app_name.clone(),
+                actual: "<target window not found>".to_string(),
+            })?;
+        let visible_rects = process::visible_window_rects_for_pid(fg_target.pid);
+        if visible_rects.is_empty() {
+            return Err(DriverError::CaptureFailed(
+                "private target has no visible windows to mask".to_string(),
+            ));
+        }
         let scale_factor = process::get_dpi_scale_for_hwnd(hwnd);
 
-        // Parallel screen capture + UIA walk in Private mode (`std::thread::scope`).
+        // Parallel screen capture (strictly masked to target rects) + UIA walk in Private mode (`std::thread::scope`).
         // Note: `HWND` is `*mut c_void` (not Sync), so pass raw pointer value as `isize`.
         let hwnd_raw = hwnd.0 as isize;
         let (frame_res, uia_res) = std::thread::scope(|s| {
             let frame_handle = s.spawn(|| {
-                let (w, h, rgba) = capture::capture_screen_rgba()?;
+                let (w, h, mut rgba) = capture::capture_screen_rgba()?;
+                capture::mask_rgba_outside_rects(w, h, &mut rgba, &visible_rects);
                 self.pipeline.lock().unwrap().process_rgba(w, h, &rgba)
             });
             let uia_handle = s.spawn(|| {
@@ -151,12 +154,6 @@ impl OsDriver for WindowsDriver {
         cmd: &CommandAction,
         target: Option<&PrivateTarget>,
     ) -> Result<ActionOutcome, DriverError> {
-        let fg = process::foreground_window_details()?;
-        if let Some(expected) = target {
-            let actual = fg.as_ref().map(|(_, t, _, _)| t);
-            check_target_match(expected, actual)?;
-        }
-
         if mode == ExecutionMode::Guide
             && !matches!(
                 cmd.kind,
@@ -169,6 +166,10 @@ impl OsDriver for WindowsDriver {
         }
 
         if mode == ExecutionMode::DryRun {
+            if let Some(expected) = target {
+                let resolved = process::find_window_for_target(expected)?;
+                check_target_match(expected, resolved.as_ref().map(|(_, t, _, _)| t))?;
+            }
             return Ok(ActionOutcome {
                 executed: false,
                 message: format!("dry_run simulated {:?}", cmd.kind),
@@ -177,6 +178,14 @@ impl OsDriver for WindowsDriver {
         }
 
         if mode == ExecutionMode::Background {
+            let resolved_target = if let Some(expected) = target {
+                let resolved = process::find_window_for_target(expected)?;
+                check_target_match(expected, resolved.as_ref().map(|(_, t, _, _)| t))?;
+                resolved
+            } else {
+                process::target_or_last_non_self_window()?
+            };
+
             if matches!(cmd.kind, CommandKind::Shell | CommandKind::OpenApp) {
                 if cmd.kind == CommandKind::OpenApp {
                     if let Some(app) = &cmd.app_name {
@@ -206,11 +215,17 @@ impl OsDriver for WindowsDriver {
                 }
             }
 
-            let (hwnd, _, _, _) = fg.ok_or_else(|| {
-                DriverError::ActionFailed("no foreground window for Background UIA".into())
+            let (hwnd, _, _, _) = resolved_target.ok_or_else(|| {
+                DriverError::ActionFailed("no non-self target window for Background UIA".into())
             })?;
             let scale = process::get_dpi_scale_for_hwnd(hwnd);
             return uia::execute_background_uia(hwnd, cmd, scale);
+        }
+
+        let fg = process::foreground_window_details()?;
+        if let Some(expected) = target {
+            let actual = fg.as_ref().map(|(_, t, _, _)| t);
+            check_target_match(expected, actual)?;
         }
 
         // Drive mode
@@ -243,6 +258,10 @@ impl OsDriver for WindowsDriver {
 
     fn active_app_identity(&self) -> Result<Option<PrivateTarget>, DriverError> {
         process::active_app_identity()
+    }
+
+    fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, DriverError> {
+        process::list_running_apps()
     }
 }
 
@@ -285,5 +304,9 @@ impl OsDriver for WindowsDriver {
         Err(DriverError::PlatformUnavailable(
             "WindowsDriver only available on Windows".to_string(),
         ))
+    }
+
+    fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, DriverError> {
+        Ok(Vec::new())
     }
 }
