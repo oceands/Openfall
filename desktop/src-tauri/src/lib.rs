@@ -504,6 +504,61 @@ fn run_routine(state: State<'_, Arc<ManagedApp>>, name: String) -> Result<(), St
         .send_user_text(format!("run {}", name.trim()), None)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalModelsDiscovery {
+    pub ollama: Vec<String>,
+    pub lmstudio: Vec<String>,
+}
+
+#[tauri::command]
+async fn list_routine_proposals(
+    state: State<'_, Arc<ManagedApp>>,
+) -> Result<Vec<RoutineSummary>, String> {
+    let secrets = Arc::clone(&state.secrets);
+    tokio::task::spawn_blocking(move || {
+        let val = run_brain_cli_json_with_store(
+            &["routines", "proposals", "--json"],
+            Some(secrets.as_ref()),
+        )
+        .map_err(|e| e.to_string())?;
+        parse_routine_list(val)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn dismiss_routine_proposal(
+    state: State<'_, Arc<ManagedApp>>,
+    name: String,
+) -> Result<(), String> {
+    let secrets = Arc::clone(&state.secrets);
+    tokio::task::spawn_blocking(move || {
+        run_brain_cli_json_with_store(
+            &["routines", "dismiss-proposal", "--name", &name, "--json"],
+            Some(secrets.as_ref()),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn discover_local_models(
+    state: State<'_, Arc<ManagedApp>>,
+) -> Result<LocalModelsDiscovery, String> {
+    let secrets = Arc::clone(&state.secrets);
+    tokio::task::spawn_blocking(move || {
+        let val = run_brain_cli_json_with_store(&["models", "discover"], Some(secrets.as_ref()))
+            .map_err(|e| e.to_string())?;
+        serde_json::from_value(val).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn get_app_notes(
     state: State<'_, Arc<ManagedApp>>,
@@ -994,6 +1049,9 @@ pub fn run() {
             save_routine,
             delete_routine,
             run_routine,
+            list_routine_proposals,
+            dismiss_routine_proposal,
+            discover_local_models,
             get_app_notes,
             set_app_notes,
             check_permissions,

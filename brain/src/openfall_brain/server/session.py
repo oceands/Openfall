@@ -109,6 +109,7 @@ class BrainSession:
         self._active_task_id: str | None = None
         self._current_prompt: str = ""
         self._last_dispatched_action_id: str | None = None
+        self._last_executed_command: dict[str, Any] | None = None
         self._pending_confirms: dict[str, asyncio.Future[bool]] = {}
         self._pending_action_results: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._perception_event = asyncio.Event()
@@ -854,7 +855,12 @@ class BrainSession:
             await self.cancel_active_task(reason="superseded")
 
         # Handle instant stop synchronously without spawning an async task
-        instant = match_instant(text, current_mode=self.mode)
+        instant = match_instant(
+            text,
+            current_mode=self.mode,
+            client_os=self.client_os,
+            a11y_elements=self._current_a11y_elements(),
+        )
         if instant is not None and instant.kind == "stop":
             await self.cancel_active_task(reason=instant.stop_reason or "user_cancel")
             return
@@ -999,6 +1005,9 @@ class BrainSession:
             self._pending_action_results[action_id] = loop.create_future()
             self._last_dispatched_action_id = action_id
 
+        if kind not in {"say", "done", "abort", "wait"}:
+            self._last_executed_command = dict(command)
+
         cursor_x = (
             (target_bounds["x"] + target_bounds["w"] / 2.0)
             if target_bounds
@@ -1126,7 +1135,12 @@ class BrainSession:
 
             # 1. Instant local command path (~1 ms, 0 AI calls)
             with clock.measure_stage("t_decide_ms"):
-                instant = match_instant(text, current_mode=self.mode)
+                instant = match_instant(
+                    text,
+                    current_mode=self.mode,
+                    client_os=self.client_os,
+                    a11y_elements=self._current_a11y_elements(),
+                )
             if instant is not None:
                 with clock.measure_stage("t_exec_ms"):
                     if instant.kind == "set_mode" and instant.mode:
@@ -1137,8 +1151,27 @@ class BrainSession:
                         )
                     elif instant.kind == "run_routine" and instant.routine_name:
                         await self._run_routine_optional(instant.routine_name, task_id)
+                    elif instant.kind == "repeat":
+                        if self._last_executed_command is not None:
+                            await self._dispatch_command(
+                                task_id=task_id,
+                                command=dict(self._last_executed_command),
+                            )
+                        else:
+                            await self._emit(
+                                make_speech_say(
+                                    session_id=self.session_id,
+                                    text="No previous command to repeat.",
+                                    interrupt=False,
+                                )
+                            )
                     elif instant.kind == "command" and instant.command:
-                        await self._dispatch_command(task_id=task_id, command=instant.command)
+                        await self._dispatch_command(
+                            task_id=task_id,
+                            command=instant.command,
+                            target_tag=instant.target_tag,
+                            target_bounds=instant.target_bounds,
+                        )
                 clock.mark_first_plan_line()
                 clocks = clock.finish()
                 if self.clock_recorder is not None:
@@ -1180,6 +1213,8 @@ class BrainSession:
                 turn_prompt = text
                 exec_total_ms = 0.0
                 history_lines: list[str] = []
+                recorded_semantic_steps: list[dict[str, Any]] = []
+                completed_cleanly = True
 
                 for turn_idx in range(max_turns):
                     perception = self._build_perception_dict()
@@ -1240,7 +1275,18 @@ class BrainSession:
                             exec_total_ms += max(0.0, (time.perf_counter_ns() - t_step_ns) / 1_000_000.0)
                             if not ok:
                                 aborted_turn = True
+                                completed_cleanly = False
                                 break
+                            if self.perception_scope == "private_app":
+                                from openfall_brain.routines import build_semantic_step
+
+                                sem_step = build_semantic_step(
+                                    parsed.command,
+                                    a11y_elements=a11y_elements,
+                                    target_tag=parsed.target_tag,
+                                )
+                                if sem_step is not None:
+                                    recorded_semantic_steps.append(sem_step)
                             if self._last_dispatched_action_id:
                                 turn_action_ids.append(self._last_dispatched_action_id)
                             turn_commands.append(line.strip())
@@ -1297,6 +1343,23 @@ class BrainSession:
                     )
 
                 clock.set_stage_ms("t_exec_ms", exec_total_ms)
+                if completed_cleanly and self.perception_scope == "private_app" and len(recorded_semantic_steps) >= 2:
+                    from openfall_brain.routines import propose_semantic_routine
+
+                    proposal = propose_semantic_routine(
+                        text,
+                        self._active_app_name(),
+                        recorded_semantic_steps,
+                    )
+                    if proposal is not None:
+                        try:
+                            saved_prop = self.routine_store.save_proposal(proposal)
+                            last_summary = (
+                                f"Routine suggested: {saved_prop['name']} "
+                                "(review in Settings -> Routines)"
+                            )
+                        except Exception:
+                            pass
 
             clocks = clock.finish()
             if self.clock_recorder is not None:

@@ -55,6 +55,7 @@ export const OnboardingWindow: React.FC = () => {
   const driveOptIn = useOpenfallStore((s) => s.drive_opt_in);
   const configuredSecrets = useOpenfallStore((s) => s.configured_secrets);
   const onnxModelsInfo = useOpenfallStore((s) => s.onnxModelsInfo);
+  const localModels = useOpenfallStore((s) => s.localModels);
   const permissions = useOpenfallStore((s) => s.permissions);
 
   const setConfig = useOpenfallStore((s) => s.setConfig);
@@ -65,12 +66,19 @@ export const OnboardingWindow: React.FC = () => {
   const downloadOnnxModel = useOpenfallStore((s) => s.downloadOnnxModel);
   const removeOnnxModel = useOpenfallStore((s) => s.removeOnnxModel);
   const checkPermissions = useOpenfallStore((s) => s.checkPermissions);
+  const discoverLocalModels = useOpenfallStore((s) => s.discoverLocalModels);
   const completeOnboarding = useOpenfallStore((s) => s.completeOnboarding);
 
   useEffect(() => {
     void listSecrets().catch(() => {});
     void listOnnxModels().catch(() => {});
   }, [listSecrets, listOnnxModels]);
+
+  useEffect(() => {
+    if (provider === "ollama" || provider === "lmstudio") {
+      void discoverLocalModels().catch(() => {});
+    }
+  }, [provider, discoverLocalModels]);
 
   useEffect(() => {
     if (step === 5) {
@@ -242,6 +250,45 @@ export const OnboardingWindow: React.FC = () => {
                 onChange={(e) => void setConfig({ model: e.target.value })}
                 placeholder="gpt-4o-mini"
               />
+              {(provider === "ollama" || provider === "lmstudio") && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "6px",
+                    marginTop: "6px",
+                    alignItems: "center",
+                  }}
+                >
+                  <select
+                    aria-label="Discovered local models"
+                    className="select"
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void setConfig({ model: e.target.value });
+                      }
+                    }}
+                  >
+                    <option value="">
+                      {localModels[provider].length > 0
+                        ? `Select discovered ${provider} model...`
+                        : `No ${provider} models detected`}
+                    </option>
+                    {localModels[provider].map((mName) => (
+                      <option key={mName} value={mName}>
+                        {mName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void discoverLocalModels()}
+                  >
+                    Scan
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

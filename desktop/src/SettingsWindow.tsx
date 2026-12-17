@@ -45,6 +45,8 @@ export const SettingsWindow: React.FC = () => {
   const configuredSecrets = useOpenfallStore((s) => s.configured_secrets);
   const onnxModelsInfo = useOpenfallStore((s) => s.onnxModelsInfo);
   const routines = useOpenfallStore((s) => s.routines);
+  const routineProposals = useOpenfallStore((s) => s.routineProposals);
+  const localModels = useOpenfallStore((s) => s.localModels);
   const boundTarget = useOpenfallStore((s) => s.bound_target);
   const runningApps = useOpenfallStore((s) => s.runningApps);
 
@@ -62,6 +64,11 @@ export const SettingsWindow: React.FC = () => {
   const saveRoutine = useOpenfallStore((s) => s.saveRoutine);
   const deleteRoutine = useOpenfallStore((s) => s.deleteRoutine);
   const runRoutine = useOpenfallStore((s) => s.runRoutine);
+  const listRoutineProposals = useOpenfallStore((s) => s.listRoutineProposals);
+  const dismissRoutineProposal = useOpenfallStore(
+    (s) => s.dismissRoutineProposal
+  );
+  const discoverLocalModels = useOpenfallStore((s) => s.discoverLocalModels);
   const getAppNotes = useOpenfallStore((s) => s.getAppNotes);
   const setAppNotes = useOpenfallStore((s) => s.setAppNotes);
 
@@ -69,8 +76,21 @@ export const SettingsWindow: React.FC = () => {
     void listSecrets().catch(() => {});
     void listOnnxModels().catch(() => {});
     void listRoutines().catch(() => {});
+    void listRoutineProposals().catch(() => {});
     void listRunningApps().catch(() => {});
-  }, [listSecrets, listOnnxModels, listRoutines, listRunningApps]);
+  }, [
+    listSecrets,
+    listOnnxModels,
+    listRoutines,
+    listRoutineProposals,
+    listRunningApps,
+  ]);
+
+  useEffect(() => {
+    if (provider === "ollama" || provider === "lmstudio") {
+      void discoverLocalModels().catch(() => {});
+    }
+  }, [provider, discoverLocalModels]);
 
   const handleSaveSecret = async (keyName: string) => {
     const val = (secretInputs[keyName] || "").trim();
@@ -233,6 +253,45 @@ export const SettingsWindow: React.FC = () => {
                 value={model}
                 onChange={(e) => void setConfig({ model: e.target.value })}
               />
+              {(provider === "ollama" || provider === "lmstudio") && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "6px",
+                    marginTop: "6px",
+                    alignItems: "center",
+                  }}
+                >
+                  <select
+                    aria-label="Discovered local models"
+                    className="select"
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void setConfig({ model: e.target.value });
+                      }
+                    }}
+                  >
+                    <option value="">
+                      {localModels[provider].length > 0
+                        ? `Select discovered ${provider} model...`
+                        : `No ${provider} models discovered yet`}
+                    </option>
+                    {localModels[provider].map((mName) => (
+                      <option key={mName} value={mName}>
+                        {mName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void discoverLocalModels()}
+                  >
+                    Scan
+                  </button>
+                </div>
+              )}
             </div>
             <div className="field-group">
               <label className="field-label" htmlFor="set-decide">
@@ -574,6 +633,57 @@ export const SettingsWindow: React.FC = () => {
 
       {tab === "routines" && (
         <>
+          {routineProposals.length > 0 && (
+            <div className="card">
+              <h2 className="card-title">
+                <Plus size={16} color="#38bdf8" />
+                Suggested Semantic Routines
+              </h2>
+              {routineProposals.map((p) => (
+                <div key={p.name} className="toggle-row">
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>
+                      {p.name}{" "}
+                      <span style={{ color: "#94a3b8", fontWeight: 400 }}>
+                        ({p.step_count} steps)
+                      </span>
+                    </div>
+                    {p.description && (
+                      <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+                        {p.description}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        void saveRoutine({
+                          name: p.name,
+                          description: p.description,
+                          app_key: p.app_key,
+                          steps: p.steps,
+                        })
+                          .then(() => dismissRoutineProposal(p.name))
+                          .then(() => setNotice(`Saved suggested routine "${p.name}".`));
+                      }}
+                    >
+                      Save Routine
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => void dismissRoutineProposal(p.name)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="card">
             <h2 className="card-title">
               <Play size={16} color="#34d399" />

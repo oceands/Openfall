@@ -580,3 +580,101 @@ async def test_session_injects_app_notes_and_stale_and_risky_pixel(tmp_path) -> 
         )
     )
     await session.close()
+
+
+@pytest.mark.asyncio
+async def test_session_repeat_again_and_private_mode_auto_proposes_routine(tmp_path) -> None:
+    from openfall_brain.routines.store import RoutineStore
+
+    store = RoutineStore(root_dir=tmp_path)
+
+    class _SemanticMultiStepProvider(LlmProvider):
+        name = "semantic_test"
+
+        async def stream_plan_lines(
+            self, prompt: str, perception: dict[str, Any] | None = None
+        ) -> AsyncIterator[str]:
+            del prompt, perception
+            yield 'SET_VALUE #1 "draft note"'
+            yield "INVOKE #2"
+            yield 'DONE "saved draft"'
+
+        async def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+            del prompt, schema
+            return {"route": "plan", "confidence": 1.0, "rationale": "ok"}
+
+    emitted: list[dict[str, Any]] = []
+    session = BrainSession(
+        config=BrainConfig(perception_scope="private_app", max_plan_turns=1),
+        emit=lambda msg: emitted.append(msg),
+        provider_override=_SemanticMultiStepProvider(model="sem"),
+        routine_store=store,
+    )
+    await session.handle_envelope(_hello())
+    await session.handle_envelope(
+        make_envelope(
+            "session.set_config",
+            {"perception_scope": "private_app"},
+        )
+    )
+    await session.handle_envelope(
+        make_envelope(
+            "perception.a11y_tree",
+            {
+                "frame_seq": 1,
+                "app_pid": 200,
+                "app_start_time_ns": 555,
+                "app_name": "NotesApp",
+                "window_title": "Editor",
+                "is_elevated_admin": False,
+                "elements": [
+                    {
+                        "tag": "#1",
+                        "role": "textbox",
+                        "name": "Body",
+                        "value": None,
+                        "bounds": {"x": 10, "y": 10, "w": 200, "h": 80},
+                        "enabled": True,
+                        "focused": True,
+                        "is_password": False,
+                        "patterns": ["value"],
+                    },
+                    {
+                        "tag": "#2",
+                        "role": "button",
+                        "name": "Save",
+                        "value": None,
+                        "bounds": {"x": 10, "y": 100, "w": 80, "h": 30},
+                        "enabled": True,
+                        "focused": False,
+                        "is_password": False,
+                        "patterns": ["invoke"],
+                    },
+                ],
+            },
+        )
+    )
+
+    await session.handle_envelope(make_envelope("user.text", {"text": "save note draft"}))
+    for _ in range(60):
+        if any(m["type"] == "telemetry.clock" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    proposals = store.list_proposals()
+    assert len(proposals) == 1
+    assert proposals[0]["app_key"] == "notesapp"
+    assert len(proposals[0]["steps"]) == 2
+
+    # Instant "again" repeats the last executed command with zero AI calls
+    prev_cmds = len([m for m in emitted if m["type"] == "action.command"])
+    await session.handle_envelope(make_envelope("user.text", {"text": "again"}))
+    for _ in range(60):
+        if len([m for m in emitted if m["type"] == "action.command"]) > prev_cmds:
+            break
+        await asyncio.sleep(0.01)
+
+    cmds_after = [m for m in emitted if m["type"] == "action.command"]
+    assert len(cmds_after) == prev_cmds + 1
+    assert cmds_after[-1]["payload"]["command"]["kind"] == "invoke"
+    await session.close()

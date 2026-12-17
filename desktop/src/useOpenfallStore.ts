@@ -198,6 +198,11 @@ export interface PrivateTarget {
   app_name: string;
 }
 
+export interface LocalModelsDiscovery {
+  ollama: string[];
+  lmstudio: string[];
+}
+
 export interface AppStateSnapshot {
   connected: boolean;
   session_id?: string;
@@ -345,6 +350,8 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   lastReply: string | null;
   onnxModelsInfo: OnnxModelInfo[];
   routines: RoutineSummary[];
+  routineProposals: RoutineSummary[];
+  localModels: LocalModelsDiscovery;
   runningApps: PrivateTarget[];
   permissions: PermissionStatus | null;
   initialized: boolean;
@@ -384,6 +391,9 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   saveRoutine: (routine: RoutineInput) => Promise<RoutineSummary>;
   deleteRoutine: (name: string) => Promise<void>;
   runRoutine: (name: string) => Promise<void>;
+  listRoutineProposals: () => Promise<RoutineSummary[]>;
+  dismissRoutineProposal: (name: string) => Promise<void>;
+  discoverLocalModels: () => Promise<LocalModelsDiscovery>;
   getAppNotes: (appKey: string) => Promise<AppNote>;
   setAppNotes: (appKey: string, notes: string) => Promise<void>;
   checkPermissions: () => Promise<PermissionStatus>;
@@ -408,6 +418,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   lastReply: null,
   onnxModelsInfo: DEFAULT_ONNX_MODELS,
   routines: [],
+  routineProposals: [],
+  localModels: { ollama: [], lmstudio: [] },
   runningApps: [],
   permissions: null,
   initialized: false,
@@ -716,6 +728,37 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
 
   runRoutine: async (name) => {
     await safeInvoke<void>("run_routine", { name }, () => undefined);
+  },
+
+  listRoutineProposals: async () => {
+    const proposals = await safeInvoke<RoutineSummary[]>(
+      "list_routine_proposals",
+      undefined,
+      () => get().routineProposals
+    );
+    set({ routineProposals: proposals });
+    return proposals;
+  },
+
+  dismissRoutineProposal: async (name) => {
+    await safeInvoke<void>(
+      "dismiss_routine_proposal",
+      { name },
+      () => undefined
+    );
+    set((s) => ({
+      routineProposals: s.routineProposals.filter((p) => p.name !== name),
+    }));
+  },
+
+  discoverLocalModels: async () => {
+    const found = await safeInvoke<LocalModelsDiscovery>(
+      "discover_local_models",
+      undefined,
+      () => get().localModels
+    );
+    set({ localModels: found });
+    return found;
   },
 
   getAppNotes: async (appKey) => {

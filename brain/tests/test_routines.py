@@ -234,3 +234,38 @@ def test_routines_cli_json_crud(tmp_path: Path, capsys: pytest.CaptureFixture[st
     deleted = json.loads(capsys.readouterr().out)
     assert deleted["ok"] is True
     assert deleted["deleted"] is True
+
+
+def test_propose_semantic_routine_and_proposal_store_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from openfall_brain.routines import build_semantic_step, propose_semantic_routine
+
+    elements = [
+        {"tag": "#1", "role": "textbox", "name": "Search", "patterns": ["value"], "is_password": False},
+        {"tag": "#2", "role": "textbox", "name": "Password", "patterns": ["value"], "is_password": True},
+        {"tag": "#3", "role": "button", "name": "Apply Filter", "patterns": ["invoke"], "is_password": False},
+    ]
+
+    # Raw pixel click without element and password fields are excluded cleanly
+    assert build_semantic_step({"kind": "click", "x": 10, "y": 20}, a11y_elements=elements) is None
+    assert build_semantic_step({"kind": "type", "target_tag": "#2", "text": "secret"}, a11y_elements=elements, target_tag="#2") is None
+
+    s1 = build_semantic_step({"kind": "set_value", "target_tag": "#1", "text": "invoices"}, a11y_elements=elements, target_tag="#1")
+    s2 = build_semantic_step({"kind": "invoke", "target_tag": "#3"}, a11y_elements=elements, target_tag="#3")
+    assert s1 is not None and s2 is not None
+
+    proposal = propose_semantic_routine("Filter recent invoices with sk-ant-secret99999", "Finder", [s1, s2])
+    assert proposal is not None
+    assert "sk-ant-secret99999" not in proposal["description"]
+
+    store = RoutineStore(root_dir=tmp_path)
+    saved = store.save_proposal(proposal)
+    assert cli_main(["proposals", "--json", "--root", str(tmp_path)]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 1 and listed[0]["name"] == saved["name"]
+
+    assert cli_main(["dismiss-proposal", "--name", saved["name"], "--json", "--root", str(tmp_path)]) == 0
+    dismissed = json.loads(capsys.readouterr().out)
+    assert dismissed["dismissed"] is True
+    assert store.list_proposals() == []

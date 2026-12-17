@@ -184,3 +184,31 @@ async def test_decide_router_mid_task_checks(monkeypatch) -> None:
         oa_router = DecideRouter(decide_model="openai", config=BrainConfig(), http_client=client)
         res = await oa_router.is_done("Close tab", ["Turn 1 executed [HOTKEY ctrl+w]"])
         assert res.verdict is True and res.confidence == 0.96
+
+
+def test_expanded_instant_command_grammar_and_os_modifiers() -> None:
+    assert match_instant("new tab", client_os="windows").command == {"kind": "hotkey", "keys": ["ctrl", "t"]}
+    assert match_instant("new tab", client_os="darwin").command == {"kind": "hotkey", "keys": ["cmd", "t"]}
+    assert match_instant("close tab", client_os="macos").command == {"kind": "hotkey", "keys": ["cmd", "w"]}
+    assert match_instant("next tab").command == {"kind": "hotkey", "keys": ["ctrl", "tab"]}
+    assert match_instant("previous tab").command == {"kind": "hotkey", "keys": ["ctrl", "shift", "tab"]}
+    assert match_instant("zoom in", client_os="windows").command == {"kind": "hotkey", "keys": ["ctrl", "="]}
+    assert match_instant("zoom out", client_os="darwin").command == {"kind": "hotkey", "keys": ["cmd", "-"]}
+    assert match_instant("go back", client_os="windows").command == {"kind": "hotkey", "keys": ["alt", "left"]}
+    assert match_instant("go back", client_os="darwin").command == {"kind": "hotkey", "keys": ["cmd", "["]}
+    assert match_instant('type "Hello Openfall"').command == {"kind": "type", "text": "Hello Openfall"}
+    assert match_instant("open Notepad").command == {"kind": "open_app", "app_name": "Notepad"}
+    assert match_instant("open my quarterly budget spreadsheet") is None
+    assert match_instant("again").kind == "repeat"
+
+    elements = [
+        {"tag": "#1", "role": "textbox", "name": "Password", "is_password": True, "bounds": {"x": 10, "y": 10, "w": 80, "h": 20}},
+        {"tag": "#2", "role": "button", "name": "Save Draft", "is_password": False, "bounds": {"x": 20, "y": 50, "w": 100, "h": 30}},
+    ]
+    m_pw = match_instant("click Password", a11y_elements=elements)
+    assert m_pw is None
+    m_btn = match_instant("click Save Draft", a11y_elements=elements)
+    assert m_btn is not None
+    assert m_btn.command == {"kind": "click", "target_tag": "#2"}
+    assert m_btn.target_tag == "#2"
+    assert m_btn.target_bounds == {"x": 20.0, "y": 50.0, "w": 100.0, "h": 30.0}

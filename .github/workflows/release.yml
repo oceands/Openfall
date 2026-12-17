@@ -1,0 +1,99 @@
+name: Build & Verify Openfall Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows-installer:
+    name: Build Windows Installer (.msi & .exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Stage embedded Python and build MSI + NSIS EXE
+        shell: pwsh
+        run: |
+          ./packaging/windows/build_installer.ps1 -Bundles "msi,nsis"
+
+      - name: Verify generated Windows installer artifacts
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -Path desktop/src-tauri/target/release/bundle/msi -Filter *.msi -ErrorAction Stop
+          $exe = Get-ChildItem -Path desktop/src-tauri/target/release/bundle/nsis -Filter *.exe -ErrorAction Stop
+          if ($msi.Count -eq 0 -or $exe.Count -eq 0) {
+            throw "Expected both .msi and .exe installers in release bundle output"
+          }
+          Write-Host "Verified Windows installers:"
+          $msi + $exe | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: openfall-windows-installers
+          path: |
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+
+  build-macos-dmg:
+    name: Build macOS Installer (.app & .dmg)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build macOS .app and .dmg bundle
+        shell: bash
+        run: |
+          chmod +x ./packaging/macos/build_dmg.sh ./packaging/macos/sign_dev.sh
+          ./packaging/macos/build_dmg.sh
+
+      - name: Verify generated macOS .app and .dmg artifacts
+        shell: bash
+        run: |
+          test -d "desktop/src-tauri/target/release/bundle/macos/Openfall.app"
+          DMG_COUNT=$(find desktop/src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | wc -l | tr -d ' ')
+          test "${DMG_COUNT}" -ge 1
+          ls -lh desktop/src-tauri/target/release/bundle/dmg/*.dmg
+
+      - name: Upload macOS DMG installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: openfall-macos-dmg
+          path: |
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg

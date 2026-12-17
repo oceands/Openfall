@@ -168,3 +168,28 @@ def test_system_planner_prompt_and_app_notes_formatting() -> None:
     assert "1920x1080 logical px" in rendered
     assert "Saved app notes:" in rendered
     assert "Use Ctrl+S to save" in rendered
+
+
+@pytest.mark.asyncio
+async def test_discover_local_models_ollama_and_lmstudio() -> None:
+    from openfall_brain.config import BrainConfig
+    from openfall_brain.providers.discover import discover_local_models
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/api/tags"):
+            return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b"}, {"name": "llama3.2"}]})
+        if str(request.url).startswith("http://127.0.0.1:1234/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "deepseek-r1-local"}]})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        discovered = await discover_local_models(BrainConfig(), client=client)
+        assert discovered["ollama"] == ["qwen2.5:7b", "llama3.2"]
+        assert discovered["lmstudio"] == ["deepseek-r1-local"]
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)) as client:
+        empty = await discover_local_models(BrainConfig(), client=client)
+        assert empty == {"ollama": [], "lmstudio": []}

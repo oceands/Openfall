@@ -153,6 +153,7 @@ $overlayJson = $overlayObj | ConvertTo-Json -Depth 6
 Write-Host "[build_installer] Generated temporary Tauri overlay config: $overlayPath"
 
 Push-Location $desktopDir
+$env:CARGO_BUILD_JOBS = "1"
 try {
     if (-not $SkipFrontendBuild) {
         Write-Host "[build_installer] Building desktop frontend..."
@@ -163,9 +164,18 @@ try {
     }
 
     Write-Host "[build_installer] Building Tauri Windows bundles ($Bundles)..."
-    & npx tauri build --bundles $Bundles --config $overlayPath
+    $hasCargoTauri = $false
+    try {
+        & cargo tauri --version *> $null
+        if ($LASTEXITCODE -eq 0) { $hasCargoTauri = $true }
+    } catch {}
+    if ($hasCargoTauri) {
+        & cargo tauri build --bundles $Bundles --config $overlayPath
+    } else {
+        & npx --no-install tauri build --bundles $Bundles --config $overlayPath
+    }
     if ($LASTEXITCODE -ne 0) {
-        throw "npx tauri build failed with exit code $LASTEXITCODE"
+        throw "tauri build failed with exit code $LASTEXITCODE"
     }
 
     $bundleOut = Join-Path $desktopDir "src-tauri\target\release\bundle"

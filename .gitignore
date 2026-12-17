@@ -31,6 +31,11 @@ desktop/.vite/
 *.jsonl
 *.log
 
+# Installer staging artifacts
+packaging/windows/staging/
+packaging/macos/staging/
+packaging/staged/
+
 # OS & Editor artifacts
 .DS_Store
 Thumbs.db

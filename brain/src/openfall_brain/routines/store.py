@@ -92,6 +92,7 @@ class RoutineStore:
         self.root_dir = Path(root_dir).expanduser() if root_dir is not None else default_openfall_dir()
         self.routines_dir = self.root_dir / "routines"
         self.notes_dir = self.root_dir / "notes"
+        self.proposals_dir = self.root_dir / "proposals"
 
     def _routine_path(self, name: str) -> Path:
         slug = _safe_slug(name)
@@ -100,6 +101,10 @@ class RoutineStore:
     def _notes_path(self, app_key: str) -> Path:
         slug = _safe_slug(app_key)
         return self.notes_dir / f"{slug}.json"
+
+    def _proposal_path(self, name: str) -> Path:
+        slug = _safe_slug(name)
+        return self.proposals_dir / f"{slug}.json"
 
     def list_routines(self) -> list[dict[str, Any]]:
         if not self.routines_dir.is_dir():
@@ -208,6 +213,60 @@ class RoutineStore:
         _atomic_write_json(self._notes_path(clean_key), record)
         return record
 
+    def save_proposal(self, proposal: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(proposal, dict):
+            raise ValueError("proposal must be a JSON object")
+        name = _validate_identifier(str(proposal.get("name") or ""), "proposal name")
+        raw_steps = proposal.get("steps")
+        if not isinstance(raw_steps, list):
+            raise ValueError("proposal.steps must be a list")
+        cleaned_steps = [_scrub_value(dict(step)) for step in raw_steps if isinstance(step, dict)]
+        app_key = proposal.get("app_key")
+        if app_key is not None:
+            app_key = _scrub(str(app_key)) if str(app_key).strip() else None
+        record = {
+            "name": name,
+            "description": _scrub(str(proposal.get("description") or "")),
+            "app_key": app_key,
+            "step_count": len(cleaned_steps),
+            "steps": cleaned_steps,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        _atomic_write_json(self._proposal_path(name), record)
+        return record
+
+    def list_proposals(self) -> list[dict[str, Any]]:
+        if not self.proposals_dir.is_dir():
+            return []
+        proposals: list[dict[str, Any]] = []
+        for path in sorted(self.proposals_dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict) or not data.get("name"):
+                continue
+            steps = data.get("steps") if isinstance(data.get("steps"), list) else []
+            proposals.append(
+                {
+                    "name": str(data["name"]),
+                    "description": str(data.get("description") or ""),
+                    "app_key": data.get("app_key"),
+                    "step_count": len(steps),
+                    "steps": steps,
+                    "updated_at": data.get("updated_at"),
+                }
+            )
+        proposals.sort(key=lambda r: r["name"].lower())
+        return proposals
+
+    def dismiss_proposal(self, name: str) -> bool:
+        path = self._proposal_path(name)
+        if path.is_file():
+            path.unlink()
+            return True
+        return False
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="openfall routines", description="Manage saved routines and per-app notes")
@@ -251,6 +310,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ns.add_argument("--notes", dest="notes_flag", default=None)
     p_ns.add_argument("--json", action="store_true", dest="as_json")
     p_ns.add_argument("--root", default=None)
+
+    p_prop = sub.add_parser("proposals", help="List auto-suggested semantic routine proposals")
+    p_prop.add_argument("--json", action="store_true", dest="as_json")
+    p_prop.add_argument("--root", default=None)
+
+    p_dprop = sub.add_parser("dismiss-proposal", help="Dismiss an auto-suggested routine proposal")
+    p_dprop.add_argument("--name", required=True)
+    p_dprop.add_argument("--json", action="store_true", dest="as_json")
+    p_dprop.add_argument("--root", default=None)
     return parser
 
 
@@ -319,6 +387,11 @@ def cli_main(argv: list[str] | None = None) -> int:
             if notes_val is None:
                 notes_val = "" if sys.stdin.isatty() else sys.stdin.read()
             result = store.set_app_notes(args.app_key, notes_val)
+        elif args.subcommand == "proposals":
+            result = store.list_proposals()
+        elif args.subcommand == "dismiss-proposal":
+            dismissed = store.dismiss_proposal(args.name)
+            result = {"ok": True, "dismissed": dismissed, "name": args.name}
         else:  # pragma: no cover
             parser.print_help()
             return 2
