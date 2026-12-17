@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Rust / Tauri
+target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Node / Frontend
+node_modules/
+desktop/node_modules/
+desktop/dist/
+desktop/.vite/
+
+# Local config, secrets, & runtime state
+.env
+.env.*
+!.env.example
+.openfall/
+*.jsonl
+*.log
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/

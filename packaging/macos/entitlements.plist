@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Microphone access for push-to-talk, VAD, and Live audio mode -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+
+    <!-- Outbound HTTPS/WSS to user-configured LLM / STT / Live endpoints -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+
+    <!-- Local loopback WebSocket and MCP HTTP server binding (127.0.0.1) -->
+    <key>com.apple.security.network.server</key>
+    <true/>
+
+    <!-- Apple Events for window focus/activation in desktop automation -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+
+    <!-- Hardened runtime: strictly JIT-free and no unsigned executable memory -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <false/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <false/>
+</dict>
+</plist>

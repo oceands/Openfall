@@ -1,0 +1,351 @@
+"""End-to-end WebSocket server & BrainSession tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+import websockets
+
+from openfall_brain.config import BrainConfig
+from openfall_brain.protocol import (
+    FRAME_TYPE_PCM,
+    encode_binary_frame,
+    make_envelope,
+    validate_envelope,
+)
+from openfall_brain.providers.base import LlmProvider
+from openfall_brain.server.session import BrainSession
+from openfall_brain.server.ws_server import OpenfallWsServer
+
+
+def _hello(
+    *,
+    token: str | None = None,
+    mode: str = "background",
+    drive_opt_in: bool = False,
+    provider: str = "demo",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "client_name": "pytest",
+        "client_version": "0.1.0",
+        "os": "windows",
+        "capabilities": {
+            "drive_opt_in": drive_opt_in,
+            "tts_enabled": False,
+            "live_mode": False,
+            "local_onnx_stt": False,
+        },
+        "mode": mode,
+        "provider": provider,
+        "model": "scripted",
+        "decide_model": "local",
+    }
+    if token is not None:
+        payload["session_token"] = token
+    return make_envelope("session.hello", payload)
+
+
+async def _recv_until(ws, predicate, timeout: float = 3.0) -> list[dict[str, Any]]:
+    seen: list[dict[str, Any]] = []
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        remaining = max(0.05, deadline - asyncio.get_running_loop().time())
+        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+        env = json.loads(raw)
+        validate_envelope(env)
+        seen.append(env)
+        if predicate(env):
+            return seen
+    raise AssertionError(f"Timed out waiting for message; seen={[m['type'] for m in seen]}")
+
+
+@pytest.mark.asyncio
+async def test_ws_auth_rejects_bad_token_with_1008(monkeypatch) -> None:
+    monkeypatch.setenv("OPENFALL_SESSION_TOKEN", "expected-secret-token")
+    cfg = BrainConfig(ws_port=0)
+    async with OpenfallWsServer(cfg) as srv:
+        url = f"ws://127.0.0.1:{srv.bound_port}/v1/session"
+        async with websockets.connect(url, proxy=None) as ws:
+            await ws.send(json.dumps(_hello(token="wrong-token")))
+            msg = json.loads(await ws.recv())
+            assert msg["type"] == "error"
+            assert msg["payload"]["code"] == "unauthorized"
+            with pytest.raises(websockets.ConnectionClosed) as exc_info:
+                await ws.recv()
+            assert exc_info.value.rcvd is not None and exc_info.value.rcvd.code == 1008
+
+
+@pytest.mark.asyncio
+async def test_ws_drive_opt_in_rejected_and_falls_back(monkeypatch) -> None:
+    monkeypatch.setenv("OPENFALL_SESSION_TOKEN", "tok-123")
+    cfg = BrainConfig(ws_port=0)
+    async with OpenfallWsServer(cfg) as srv:
+        url = f"ws://127.0.0.1:{srv.bound_port}/v1/session"
+        async with websockets.connect(url, proxy=None) as ws:
+            await ws.send(json.dumps(_hello(token="tok-123", mode="drive", drive_opt_in=False)))
+            seen = await _recv_until(ws, lambda m: m["type"] == "session.ack")
+            assert seen[0]["type"] == "error"
+            assert seen[0]["payload"]["code"] == "drive_not_opted_in"
+            assert seen[1]["type"] == "session.ack"
+            assert seen[1]["payload"]["mode"] == "background"
+
+
+@pytest.mark.asyncio
+async def test_ws_confirmation_ordering_and_a11y_bounds_resolution() -> None:
+    cfg = BrainConfig(ws_port=0, confirm_timeout_sec=2)
+    async with OpenfallWsServer(cfg) as srv:
+        url = f"ws://127.0.0.1:{srv.bound_port}/v1/session"
+        async with websockets.connect(url, proxy=None) as ws:
+            await ws.send(json.dumps(_hello()))
+            await _recv_until(ws, lambda m: m["type"] == "session.ack")
+
+            # Send a11y tree with a password field (value must be scrubbed) and an Email Send button
+            await ws.send(
+                json.dumps(
+                    make_envelope(
+                        "perception.a11y_tree",
+                        {
+                            "frame_seq": 1,
+                            "app_pid": 4242,
+                            "app_start_time_ns": 1000,
+                            "app_name": "Gmail",
+                            "window_title": "Compose",
+                            "is_elevated_admin": False,
+                            "elements": [
+                                {
+                                    "tag": "#1",
+                                    "role": "button",
+                                    "name": "Send email",
+                                    "value": None,
+                                    "bounds": {"x": 500, "y": 400, "w": 90, "h": 34},
+                                    "enabled": True,
+                                    "focused": False,
+                                    "is_password": False,
+                                    "patterns": ["invoke"],
+                                },
+                                {
+                                    "tag": "#2",
+                                    "role": "textbox",
+                                    "name": "Password",
+                                    "value": "secret-leak",
+                                    "bounds": {"x": 100, "y": 100, "w": 200, "h": 30},
+                                    "enabled": True,
+                                    "focused": False,
+                                    "is_password": True,
+                                    "patterns": ["value"],
+                                },
+                            ],
+                        },
+                    )
+                )
+            )
+
+            await ws.send(json.dumps(make_envelope("user.text", {"text": "send email"})))
+            seen = await _recv_until(ws, lambda m: m["type"] == "safety.confirm_request")
+            # Ensure action.command was NOT emitted before confirmation
+            assert not any(m["type"] == "action.command" and m["payload"]["requires_confirm"] for m in seen)
+
+            confirm_req = seen[-1]
+            cid = confirm_req["payload"]["confirm_id"]
+            assert confirm_req["payload"]["risk_category"] == "email"
+
+            # Approve confirmation
+            await ws.send(
+                json.dumps(
+                    make_envelope(
+                        "safety.confirm_response",
+                        {"confirm_id": cid, "approved": True},
+                    )
+                )
+            )
+            after = await _recv_until(ws, lambda m: m["type"] == "action.command")
+            cmd_msg = after[-1]
+            assert cmd_msg["payload"]["confirm_id"] == cid
+            assert cmd_msg["payload"]["requires_confirm"] is True
+            assert cmd_msg["payload"]["target_bounds"] == {
+                "x": 500.0,
+                "y": 400.0,
+                "w": 90.0,
+                "h": 34.0,
+            }
+
+
+@pytest.mark.asyncio
+async def test_ws_confirmation_timeout_fails_closed() -> None:
+    cfg = BrainConfig(ws_port=0, confirm_timeout_sec=1)
+    async with OpenfallWsServer(cfg) as srv:
+        url = f"ws://127.0.0.1:{srv.bound_port}/v1/session"
+        async with websockets.connect(url, proxy=None) as ws:
+            await ws.send(json.dumps(_hello()))
+            await _recv_until(ws, lambda m: m["type"] == "session.ack")
+            await ws.send(
+                json.dumps(
+                    make_envelope(
+                        "perception.a11y_tree",
+                        {
+                            "frame_seq": 1,
+                            "app_pid": 5151,
+                            "app_start_time_ns": 1000,
+                            "app_name": "Finder",
+                            "window_title": "Files",
+                            "is_elevated_admin": False,
+                            "elements": [
+                                {
+                                    "tag": "#1",
+                                    "role": "button",
+                                    "name": "Delete file",
+                                    "value": None,
+                                    "bounds": {"x": 50, "y": 50, "w": 80, "h": 30},
+                                    "enabled": True,
+                                    "focused": False,
+                                    "is_password": False,
+                                    "patterns": ["invoke"],
+                                }
+                            ],
+                        },
+                    )
+                )
+            )
+            await ws.send(json.dumps(make_envelope("user.text", {"text": "delete file"})))
+            await _recv_until(ws, lambda m: m["type"] == "safety.confirm_request")
+            seen = await _recv_until(
+                ws,
+                lambda m: m["type"] == "status.update" and m["payload"]["state"] == "cancelled",
+                timeout=3.0,
+            )
+            assert not any(
+                m["type"] == "action.command" and m["payload"]["command"]["kind"] == "click"
+                for m in seen
+            )
+
+
+class _SlowSecondLineProvider(LlmProvider):
+    name = "slow_test"
+
+    def __init__(self, release_second: asyncio.Event) -> None:
+        super().__init__(model="slow")
+        self._release_second = release_second
+
+    async def stream_plan_lines(
+        self, prompt: str, perception: dict[str, Any] | None = None
+    ) -> AsyncIterator[str]:
+        del prompt, perception
+        yield "CLICK 10 20"
+        await self._release_second.wait()
+        yield 'DONE "finished"'
+
+    async def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        del prompt, schema
+        return {"route": "plan", "confidence": 1.0, "rationale": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_streaming_planner_emits_first_line_before_second_arrives() -> None:
+    release_second = asyncio.Event()
+    emitted: list[dict[str, Any]] = []
+    session = BrainSession(
+        config=BrainConfig(),
+        emit=lambda msg: emitted.append(msg),
+        provider_override=_SlowSecondLineProvider(release_second),
+    )
+    await session.handle_envelope(_hello())
+    await session.handle_envelope(make_envelope("user.text", {"text": "do two steps"}))
+
+    # Poll briefly until first action.command arrives while second line is still blocked
+    for _ in range(50):
+        if any(m["type"] == "action.command" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    cmds = [m for m in emitted if m["type"] == "action.command"]
+    assert len(cmds) == 1
+    assert cmds[0]["payload"]["command"]["kind"] == "click"
+
+    release_second.set()
+    for _ in range(50):
+        if any(m["type"] == "telemetry.clock" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    assert any(
+        m["type"] == "action.command" and m["payload"]["command"]["kind"] == "done"
+        for m in emitted
+    )
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_binary_pcm_frame_and_ping_pong() -> None:
+    cfg = BrainConfig(ws_port=0)
+    async with OpenfallWsServer(cfg) as srv:
+        url = f"ws://127.0.0.1:{srv.bound_port}/v1/session"
+        async with websockets.connect(url, proxy=None) as ws:
+            await ws.send(json.dumps(_hello()))
+            await _recv_until(ws, lambda m: m["type"] == "session.ack")
+            await ws.send(json.dumps(make_envelope("ping", {"seq": 9})))
+            seen = await _recv_until(ws, lambda m: m["type"] == "pong")
+            assert seen[-1]["payload"]["seq"] == 9
+
+            pcm = b"\x00\x10" * 320
+            await ws.send(encode_binary_frame(FRAME_TYPE_PCM, pcm, meta=16000, seq=1))
+            await ws.send(json.dumps(make_envelope("user.voice_state", {"state": "ptt_start"})))
+            await _recv_until(
+                ws, lambda m: m["type"] == "cursor.state" and m["payload"]["state"] == "listening"
+            )
+            await ws.send(json.dumps(make_envelope("user.voice_state", {"state": "ptt_stop"})))
+            await _recv_until(
+                ws, lambda m: m["type"] == "cursor.state" and m["payload"]["state"] == "idle"
+            )
+
+
+@pytest.mark.asyncio
+async def test_session_handle_text_stt_backend_wiring_and_live_callbacks(monkeypatch) -> None:
+    session = BrainSession(config=BrainConfig())
+    events = await session.handle_text("Click submit", task_id="task_headless_1")
+    assert any(m["type"] == "action.command" for m in events)
+    assert any(m["type"] == "telemetry.clock" for m in events)
+
+    # Wiring stt_backend via session.set_config attaches recognizers
+    await session.handle_envelope(_hello())
+    await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "batch"}))
+    assert session.streaming_stt.stt_engine == "batch"
+    assert session.streaming_stt._recognizer is not None
+
+    await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "parakeet:v3"}))
+    assert session.streaming_stt.stt_engine == "parakeet:v3"
+    assert session.streaming_stt._recognizer is not None
+
+    await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "streaming"}))
+    assert session.streaming_stt.stt_engine == "streaming"
+    assert session.streaming_stt._recognizer is None
+
+    # Live client receives mode, context, on_confirm_request, and on_tool_execute
+    captured_kwargs: dict[str, Any] = {}
+
+    class _FakeLiveClient:
+        def __init__(self, api_key: str, model: str, tool_gate: Any, on_event: Any, **kwargs: Any) -> None:
+            del api_key, model, tool_gate, on_event
+            captured_kwargs.update(kwargs)
+            self.mode = kwargs.get("mode", "background")
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+    import openfall_brain.live.gemini_live as gemini_live_mod
+
+    monkeypatch.setattr(gemini_live_mod, "GeminiLiveClient", _FakeLiveClient)
+    await session.handle_envelope(make_envelope("session.set_mode", {"mode": "guide"}))
+    await session.handle_envelope(make_envelope("user.voice_state", {"state": "live_start"}))
+
+    assert captured_kwargs["mode"] == "guide"
+    assert captured_kwargs["context"] is not None
+    assert callable(captured_kwargs["on_confirm_request"])
+    assert callable(captured_kwargs["on_tool_execute"])
+    await session.close()

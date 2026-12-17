@@ -1,0 +1,197 @@
+use crate::driver::{DriverError, PrivateTarget};
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HWND};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    };
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn filetime_to_ns(ft: FILETIME) -> u64 {
+        let intervals = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+        intervals.saturating_mul(100)
+    }
+
+    pub fn get_dpi_scale_for_hwnd(hwnd: HWND) -> f64 {
+        unsafe {
+            let hdc = GetDC(hwnd);
+            if hdc.0.is_null() {
+                return 1.0;
+            }
+            let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+            let _ = ReleaseDC(hwnd, hdc);
+            if dpi > 0 {
+                (dpi as f64) / 96.0
+            } else {
+                1.0
+            }
+        }
+    }
+
+    pub fn foreground_window_details() -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError>
+    {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return Ok(None);
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 {
+                return Ok(None);
+            }
+
+            let title_len = GetWindowTextLengthW(hwnd);
+            let window_title = if title_len > 0 {
+                let mut buf = vec![0u16; (title_len as usize) + 2];
+                let copied = GetWindowTextW(hwnd, &mut buf);
+                OsString::from_wide(&buf[..copied as usize])
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                String::new()
+            };
+
+            let handle_res = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                .or_else(|_| OpenProcess(PROCESS_QUERY_INFORMATION, false, pid));
+
+            let proc_handle = match handle_res {
+                Ok(h) => HandleGuard(h),
+                Err(e) => {
+                    // ACCESS_DENIED from a standard user process typically indicates an elevated/PPL foreground window.
+                    let is_elevated = e.code() == ERROR_ACCESS_DENIED.to_hresult();
+                    return Ok(Some((
+                        hwnd,
+                        PrivateTarget {
+                            pid,
+                            start_time_ns: 0,
+                            app_name: if is_elevated {
+                                "ElevatedProcess".to_string()
+                            } else {
+                                format!("pid_{pid}")
+                            },
+                        },
+                        window_title,
+                        is_elevated,
+                    )));
+                }
+            };
+
+            let mut creation = FILETIME::default();
+            let mut exit = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            GetProcessTimes(
+                proc_handle.0,
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+            .map_err(|e| DriverError::CaptureFailed(format!("GetProcessTimes failed: {e}")))?;
+            let start_time_ns = filetime_to_ns(creation);
+
+            let mut path_buf = vec![0u16; 1024];
+            let mut size = path_buf.len() as u32;
+            let app_name = if QueryFullProcessImageNameW(
+                proc_handle.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(path_buf.as_mut_ptr()),
+                &mut size,
+            )
+            .is_ok()
+            {
+                let full = OsString::from_wide(&path_buf[..size as usize])
+                    .to_string_lossy()
+                    .to_string();
+                std::path::Path::new(&full)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or(full)
+            } else {
+                format!("pid_{pid}")
+            };
+
+            let is_elevated = check_process_elevation(proc_handle.0);
+
+            Ok(Some((
+                hwnd,
+                PrivateTarget {
+                    pid,
+                    start_time_ns,
+                    app_name,
+                },
+                window_title,
+                is_elevated,
+            )))
+        }
+    }
+
+    fn check_process_elevation(proc_handle: HANDLE) -> bool {
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let _token_guard = HandleGuard(token);
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut returned_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut std::ffi::c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned_len,
+            );
+            ok.is_ok() && elevation.TokenIsElevated != 0
+        }
+    }
+
+    pub fn is_elevated_admin_foreground() -> Result<bool, DriverError> {
+        Ok(foreground_window_details()?
+            .map(|(_, _, _, elevated)| elevated)
+            .unwrap_or(false))
+    }
+
+    pub fn active_app_identity() -> Result<Option<PrivateTarget>, DriverError> {
+        Ok(foreground_window_details()?.map(|(_, target, _, _)| target))
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub use imp::*;
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_elevated_admin_foreground() -> Result<bool, DriverError> {
+    Err(DriverError::PlatformUnavailable(
+        "Windows process module unavailable on this OS".to_string(),
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn active_app_identity() -> Result<Option<PrivateTarget>, DriverError> {
+    Err(DriverError::PlatformUnavailable(
+        "Windows process module unavailable on this OS".to_string(),
+    ))
+}
