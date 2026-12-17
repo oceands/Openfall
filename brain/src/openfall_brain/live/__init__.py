@@ -12,6 +12,27 @@ except ImportError:  # pragma: no cover
 
 CANONICAL_TOOL_NAMES: tuple[str, ...] = ("act", "find", "check", "say", "task")
 
+LIVE_SYSTEM_INSTRUCTION = """You are Openfall Live, a fast voice-and-vision desktop assistant.
+Use the canonical tools cleanly:
+- `find` / `check`: inspect accessibility elements or verify current UI state before acting.
+- `act`: execute one UI step (`click`, `invoke`, `type`, `set_value`, `key`, `hotkey`, `scroll`, `open_app`).
+- `task`: delegate multi-step desktop goals to the Openfall planner.
+- `say`: speak short, direct updates back to the user.
+
+Safety & mode rules:
+- In `guide` mode you are strictly read-only: only inspect with `find`/`check` or respond with `say`; never invoke mutating actions.
+- Never inspect, read back, or repeat password fields.
+- Keep spoken answers concise and action-oriented."""
+
+
+def build_live_system_instruction(mode: str, app_name: str = "", app_notes: str = "") -> str:
+    parts = [LIVE_SYSTEM_INSTRUCTION, f"Active execution mode: {mode}."]
+    if app_name.strip():
+        parts.append(f"Active target application: {app_name.strip()}.")
+    if app_notes.strip():
+        parts.append(f"Saved app notes:\n{app_notes.strip()[:800]}")
+    return "\n".join(parts)
+
 CANONICAL_TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "act",
@@ -225,6 +246,8 @@ from openfall_brain.live.openai_realtime import OpenAiRealtimeClient  # noqa: E4
 __all__ = [
     "CANONICAL_TOOLS",
     "CANONICAL_TOOL_NAMES",
+    "LIVE_SYSTEM_INSTRUCTION",
     "GeminiLiveClient",
     "OpenAiRealtimeClient",
+    "build_live_system_instruction",
 ]

@@ -12,6 +12,7 @@ from typing import Any
 from openfall_brain.live import (
     CANONICAL_TOOL_NAMES,
     CANONICAL_TOOLS,
+    build_live_system_instruction,
     build_safety_context,
     connect_ws,
     invoke_confirm_callback,
@@ -51,6 +52,7 @@ class OpenAiRealtimeClient:
         on_tool_execute: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None,
         ws_connect: Callable[..., Any] | None = None,
         endpoint_url: str | None = None,
+        system_instruction: str | None = None,
     ) -> None:
         self._api_key = api_key
         self.model = model
@@ -63,6 +65,9 @@ class OpenAiRealtimeClient:
         self._endpoint_url = endpoint_url
         self._on_tool_execute = on_tool_execute
         self._on_confirm_request = on_confirm_request
+        self.system_instruction = system_instruction or build_live_system_instruction(
+            mode.value if hasattr(mode, "value") else str(mode)
+        )
 
         self._ws: Any = None
         self._recv_task: asyncio.Task[None] | None = None
@@ -83,6 +88,7 @@ class OpenAiRealtimeClient:
         return {
             "type": "session.update",
             "session": {
+                "instructions": self.system_instruction,
                 "modalities": ["text", "audio"],
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",

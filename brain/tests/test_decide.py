@@ -118,3 +118,69 @@ async def test_decide_router_local_openai_and_structured(monkeypatch) -> None:
         ant_router = DecideRouter(decide_model="structured:anthropic", config=cfg, http_client=client)
         res_ant = await ant_router.decide("Help me find settings")
         assert res_ant.route == "guide" and res_ant.confidence == 0.91
+
+
+@pytest.mark.asyncio
+async def test_decide_router_mid_task_checks(monkeypatch) -> None:
+    local_router = DecideRouter(decide_model="local")
+
+    done_no = await local_router.is_done("Open notes", ["Turn 1 executed [CLICK #1]"])
+    assert done_no.verdict is False
+
+    done_yes = await local_router.is_done("Open notes", ['Turn 1 executed [DONE "opened"]'])
+    assert done_yes.verdict is True
+
+    stale_same = await local_router.is_stale("abc123", "abc123")
+    assert stale_same.verdict is True
+
+    stale_diff = await local_router.is_stale("abc123", "def456")
+    assert stale_diff.verdict is False
+
+    risky = await local_router.is_risky_pixel(
+        {"kind": "click", "x": 150, "y": 215},
+        {
+            "a11y_tree": {
+                "elements": [
+                    {
+                        "tag": "#9",
+                        "role": "button",
+                        "name": "Delete Account",
+                        "bounds": {"x": 100, "y": 200, "w": 120, "h": 40},
+                    }
+                ]
+            }
+        },
+        user_intent="remove account",
+    )
+    assert risky.verdict is True
+    assert risky.risk_category in {"delete", "destructive"}
+
+    safe = await local_router.is_risky_pixel(
+        {"kind": "click", "x": 10, "y": 10},
+        {"a11y_tree": {"elements": []}},
+        user_intent="open settings",
+    )
+    assert safe.verdict is False
+
+    # Structured remote path checks is_done
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-decide-check-1234567890")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"verdict":true,"confidence":0.96,"rationale":"Goal finished"}'
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        oa_router = DecideRouter(decide_model="openai", config=BrainConfig(), http_client=client)
+        res = await oa_router.is_done("Close tab", ["Turn 1 executed [HOTKEY ctrl+w]"])
+        assert res.verdict is True and res.confidence == 0.96

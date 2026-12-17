@@ -6,10 +6,12 @@ import asyncio
 import base64
 import hmac
 import inspect
+import sys
 import time
 import uuid
 from typing import Any, Awaitable, Callable
 
+from openfall_brain.audio.playback import PcmAudioPlayer, parse_pcm_sample_rate
 from openfall_brain.audio.stt_batch import BatchSttEngine
 from openfall_brain.audio.stt_streaming import PartialRecognizer, StreamingSttSession
 from openfall_brain.audio.tts import TtsSpeaker
@@ -42,6 +44,7 @@ from openfall_brain.protocol import (
 )
 from openfall_brain.providers.base import LlmProvider, ProviderError
 from openfall_brain.providers.registry import create_provider, list_available_providers
+from openfall_brain.routines.store import RoutineStore
 from openfall_brain.safety.policy import LiveToolGate, SafetyBlockedError, SafetyContext, SafetyPolicy
 from openfall_brain.safety.redact import scrub_text
 
@@ -61,6 +64,8 @@ class BrainSession:
         tts_speaker: TtsSpeaker | None = None,
         streaming_stt: StreamingSttSession | None = None,
         clock_recorder: ClockRecorder | None = None,
+        routine_store: RoutineStore | None = None,
+        audio_player: PcmAudioPlayer | None = None,
         server_version: str = "0.1.0",
     ) -> None:
         self.config = config or BrainConfig()
@@ -68,6 +73,7 @@ class BrainSession:
         self.emitted_messages: list[dict[str, Any]] = []
         self.session_id = f"sess_{uuid.uuid4().hex[:12]}"
         self.server_version = server_version
+        self.client_os: str = sys.platform
 
         self.authenticated = self.config.session_token is None
         self.hello_received = False
@@ -85,6 +91,8 @@ class BrainSession:
         self.policy = SafetyPolicy()
         self.live_gate = LiveToolGate(self.policy)
         self.tts = tts_speaker or TtsSpeaker(enabled=self.config.tts_enabled)
+        self.routine_store = routine_store or RoutineStore()
+        self._live_audio_player = audio_player or PcmAudioPlayer()
         self._external_streaming_stt = streaming_stt is not None
         self.streaming_stt = streaming_stt or StreamingSttSession(stt_engine=self.stt_backend)
         if not self._external_streaming_stt:
@@ -154,10 +162,30 @@ class BrainSession:
             user_intent=self._current_prompt,
         )
 
+    def _active_app_name(self) -> str:
+        if isinstance(self.latest_a11y_tree, dict) and self.latest_a11y_tree.get("app_name"):
+            return str(self.latest_a11y_tree["app_name"]).strip()
+        if isinstance(self.latest_frame_meta, dict) and self.latest_frame_meta.get("app_name"):
+            return str(self.latest_frame_meta["app_name"]).strip()
+        return ""
+
+    def _lookup_app_notes(self, app_name: str) -> str:
+        if not app_name:
+            return ""
+        for candidate in (app_name, app_name.lower()):
+            try:
+                notes = str(self.routine_store.get_app_notes(candidate).get("notes") or "").strip()
+            except ValueError:
+                continue
+            if notes:
+                return scrub_text(notes)[:1500]
+        return ""
+
     def _build_perception_dict(self) -> dict[str, Any]:
         perception: dict[str, Any] = {
             "mode": self.mode,
             "scope": self.perception_scope,
+            "os": self.client_os,
         }
         if self.latest_frame_meta is not None:
             perception["frame_meta"] = self.latest_frame_meta
@@ -165,6 +193,9 @@ class BrainSession:
             perception["a11y_tree"] = self.latest_a11y_tree
         if self.latest_jpeg_bytes is not None:
             perception["image_b64"] = base64.b64encode(self.latest_jpeg_bytes).decode("ascii")
+        notes = self._lookup_app_notes(self._active_app_name())
+        if notes:
+            perception["app_notes"] = notes
         return perception
 
     def _resolve_provider(self) -> LlmProvider:
@@ -297,6 +328,7 @@ class BrainSession:
 
     async def close(self) -> None:
         self._closed = True
+        self._live_audio_player.close()
         await self._stop_live_client()
         await self.cancel_active_task("session_closed")
 
@@ -327,6 +359,8 @@ class BrainSession:
 
             self.authenticated = True
             self.hello_received = True
+            if payload.get("os"):
+                self.client_os = str(payload["os"])
             caps = payload["capabilities"]
             self.drive_opt_in = bool(caps.get("drive_opt_in", False))
             self.tts.enabled = bool(caps.get("tts_enabled", False))
@@ -460,6 +494,7 @@ class BrainSession:
 
         if msg_type == "session.stop":
             reason = str(payload.get("reason", "user_cancel"))
+            self._live_audio_player.interrupt()
             await self._stop_live_client()
             await self.cancel_active_task(reason=reason)
             if reason == "single_esc":
@@ -564,6 +599,7 @@ class BrainSession:
 
     async def _handle_voice_state(self, state: str) -> None:
         if state in {"ptt_start", "vad_speech_start"}:
+            self._live_audio_player.interrupt()
             self.streaming_stt.start_ptt()
             await self._emit(make_cursor_state(session_id=self.session_id, state=CursorState.LISTENING))
         elif state in {"ptt_stop", "vad_speech_end"}:
@@ -601,6 +637,7 @@ class BrainSession:
 
     async def _start_live_client(self) -> None:
         try:
+            from openfall_brain.live import build_live_system_instruction
             from openfall_brain.live.gemini_live import GeminiLiveClient
             from openfall_brain.live.openai_realtime import OpenAiRealtimeClient
         except ImportError:
@@ -617,6 +654,13 @@ class BrainSession:
         await self._stop_live_client()
 
         async def _on_live_event(evt: dict[str, Any]) -> None:
+            if evt.get("event_type") == "audio" and evt.get("data"):
+                try:
+                    pcm = base64.b64decode(str(evt["data"]))
+                    rate = parse_pcm_sample_rate(evt.get("mime_type"))
+                    self._live_audio_player.enqueue(pcm, sample_rate=rate)
+                except Exception:
+                    pass
             await self._emit(
                 make_live_event(
                     session_id=self.session_id,
@@ -735,6 +779,12 @@ class BrainSession:
             return {"ok": False, "error": f"Unsupported live tool: {tool_name}"}
 
         live_context = self._build_safety_context()
+        active_app = self._active_app_name()
+        live_instruction = build_live_system_instruction(
+            self.mode,
+            app_name=active_app,
+            app_notes=self._lookup_app_notes(active_app),
+        )
         if self.provider_name == "openai":
             key = self.config.get_api_key("openai") or ""
             self._live_client = OpenAiRealtimeClient(
@@ -746,6 +796,7 @@ class BrainSession:
                 context=live_context,
                 on_confirm_request=_on_live_confirm,
                 on_tool_execute=_on_live_tool_execute,
+                system_instruction=live_instruction,
             )
         else:
             key = self.config.get_api_key("gemini") or ""
@@ -758,6 +809,7 @@ class BrainSession:
                 context=live_context,
                 on_confirm_request=_on_live_confirm,
                 on_tool_execute=_on_live_tool_execute,
+                system_instruction=live_instruction,
             )
         try:
             await self._live_client.start()
@@ -889,12 +941,33 @@ class BrainSession:
         action_id = f"act_{uuid.uuid4().hex[:10]}"
         self._last_dispatched_action_id = None
         confirm_id: str | None = None
-        if decision.requires_confirm:
+        requires_confirm = bool(decision.requires_confirm)
+        risk_category = decision.risk_category or "destructive"
+        confirm_summary = decision.summary
+
+        if (
+            not requires_confirm
+            and command.get("kind") in {"click", "double_click", "right_click"}
+            and command.get("target_tag") is None
+            and command.get("x") is not None
+            and command.get("y") is not None
+        ):
+            risk = await self._resolve_decide_router().is_risky_pixel(
+                command,
+                self._build_perception_dict(),
+                user_intent=self._current_prompt,
+            )
+            if risk.verdict:
+                requires_confirm = True
+                risk_category = risk.risk_category or "destructive"
+                confirm_summary = risk.rationale
+
+        if requires_confirm:
             confirm_id = await self._await_confirmation(
                 task_id=task_id,
                 action_id=action_id,
-                risk_category=decision.risk_category or "destructive",
-                summary=decision.summary,
+                risk_category=risk_category,
+                summary=confirm_summary,
                 command_preview=decision.command_preview,
             )
             if confirm_id is None:
@@ -952,7 +1025,7 @@ class BrainSession:
                 task_id=task_id,
                 command=command,
                 mode=self.mode,
-                requires_confirm=decision.requires_confirm,
+                requires_confirm=requires_confirm,
                 confirm_id=confirm_id,
                 target_tag=target_tag,
                 target_bounds=target_bounds,
@@ -1113,6 +1186,12 @@ class BrainSession:
                     if decision.route == "guide":
                         perception["mode"] = "guide"
                     a11y_elements = self._current_a11y_elements()
+                    prev_frame_hash = (
+                        str(self.latest_frame_meta.get("frame_hash"))
+                        if isinstance(self.latest_frame_meta, dict)
+                        and self.latest_frame_meta.get("frame_hash")
+                        else None
+                    )
 
                     self._perception_event.clear()
                     turn_action_ids: list[str] = []
@@ -1179,9 +1258,40 @@ class BrainSession:
                     history_lines.append(
                         f"Turn {turn_idx + 1} executed [{'; '.join(turn_commands)}] -> {result_desc}"
                     )
+
+                    curr_frame_hash = (
+                        str(self.latest_frame_meta.get("frame_hash"))
+                        if isinstance(self.latest_frame_meta, dict)
+                        and self.latest_frame_meta.get("frame_hash")
+                        else None
+                    )
+                    stale_check = await router.is_stale(prev_frame_hash, curr_frame_hash)
+                    stale_hint = ""
+                    if stale_check.verdict:
+                        stale_hint = (
+                            "\nNote: The screen appeared unchanged after the previous step; "
+                            "try focusing the target, using an alternate shortcut, or scrolling."
+                        )
+
+                    if (
+                        self.decide_model_name.lower() != "local"
+                        or self._decide_router_override is not None
+                    ):
+                        done_check = await router.is_done(
+                            text, history_lines, self._build_perception_dict()
+                        )
+                        if done_check.verdict and done_check.confidence >= 0.85:
+                            last_summary = done_check.rationale
+                            await self._dispatch_command(
+                                task_id=task_id,
+                                command={"kind": "done", "text": done_check.rationale},
+                            )
+                            break
+
                     turn_prompt = (
                         f"Original goal: {text}\n"
                         + "\n".join(history_lines)
+                        + stale_hint
                         + "\nObserve the updated screen and emit the next DSL commands, "
                         'or emit DONE "summary" if the goal is complete.'
                     )

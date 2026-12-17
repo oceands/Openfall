@@ -91,10 +91,10 @@ impl OsDriver for MacosDriver {
         })?;
         let pid = fg_target.pid;
 
-        // Parallel screen capture + AXUIElement walk in Private mode (`std::thread::scope`)
+        // Parallel window-isolated ScreenCaptureKit capture + AXUIElement walk in Private mode (`std::thread::scope`)
         let (frame_res, ax_res) = std::thread::scope(|s| {
             let frame_handle = s.spawn(|| {
-                let (w, h, rgba) = capture::capture_screen_rgba()?;
+                let (w, h, rgba) = capture::capture_window_rgba(pid)?;
                 self.pipeline.lock().unwrap().process_rgba(w, h, &rgba)
             });
             let ax_handle = s.spawn(|| ax::walk_ax_tree(pid));

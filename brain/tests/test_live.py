@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -381,3 +382,79 @@ async def test_openai_realtime_deduplicates_call_id_across_done_events() -> None
     assert executed[0] == ("act", {"kind": "click", "target_tag": "#2"})
     tool_outputs = [m for m in ws.sent if m.get("type") == "conversation.item.create" and m.get("item", {}).get("type") == "function_call_output"]
     assert len(tool_outputs) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_clients_include_desktop_system_instructions_and_playback() -> None:
+    import os
+    from openfall_brain.audio.playback import PcmAudioPlayer, parse_pcm_sample_rate, wrap_pcm16_wav
+
+    ws_gemini = _FakeWebSocket([])
+    ws_openai = _FakeWebSocket([])
+    gate = _get_live_gate()
+
+    async def noop_event(ev: dict[str, Any]) -> None:
+        del ev
+
+    async def connect_g(url: str, **kwargs: Any) -> _FakeWebSocket:
+        del url, kwargs
+        return ws_gemini
+
+    async def connect_o(url: str, **kwargs: Any) -> _FakeWebSocket:
+        del url, kwargs
+        return ws_openai
+
+    g_client = GeminiLiveClient(
+        api_key="AIzaFakeSetupKey1234567890",
+        model="gemini-2.0-flash-live",
+        tool_gate=gate,
+        on_event=noop_event,
+        ws_connect=connect_g,
+    )
+    await g_client.start()
+    assert "systemInstruction" in ws_gemini.sent[0]["setup"]
+    assert "Openfall Live" in ws_gemini.sent[0]["setup"]["systemInstruction"]["parts"][0]["text"]
+    await g_client.stop()
+
+    o_client = OpenAiRealtimeClient(
+        api_key="sk-fake-setup-1234567890",
+        model="gpt-4o-realtime-preview",
+        tool_gate=gate,
+        on_event=noop_event,
+        ws_connect=connect_o,
+    )
+    await o_client.start()
+    assert "Openfall Live" in ws_openai.sent[0]["session"]["instructions"]
+    await o_client.stop()
+
+    played: list[tuple[bytes, int]] = []
+    player = PcmAudioPlayer(play_sink=lambda pcm, rate: played.append((pcm, rate)))
+    player.enqueue(b"\x01\x02" * 40, sample_rate=parse_pcm_sample_rate("audio/pcm;rate=24000"))
+    await asyncio.sleep(0.05)
+    assert played == [(b"\x01\x02" * 40, 24000)]
+    wav = wrap_pcm16_wav(b"\x01\x02" * 40, sample_rate=24000)
+    assert wav[:4] == b"RIFF"
+    player.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("OPENFALL_LIVE_SMOKE"),
+    reason="Set OPENFALL_LIVE_SMOKE=1 to run live API smoke test",
+)
+@pytest.mark.asyncio
+async def test_live_api_opt_in_smoke() -> None:
+    import os
+
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    assert gemini_key, "OPENFALL_LIVE_SMOKE=1 requires GEMINI_API_KEY"
+    events: list[dict[str, Any]] = []
+    client = GeminiLiveClient(
+        api_key=gemini_key,
+        model="gemini-2.0-flash-live",
+        tool_gate=_get_live_gate(),
+        on_event=lambda ev: asyncio.sleep(0, result=events.append(ev)),
+    )
+    await client.start()
+    await asyncio.sleep(1.5)
+    await client.stop()
+    assert any(e.get("event_type") == "setup_complete" for e in events)

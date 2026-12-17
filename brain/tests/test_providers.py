@@ -145,3 +145,26 @@ async def test_demo_scripted_provider_offline() -> None:
     guide_lines = [line async for line in provider.stream_plan_lines("Show me how to export", perception)]
     assert any(line.startswith("GUIDE_ARROW #4") for line in guide_lines)
     assert any(line.startswith("GUIDE_CARD") for line in guide_lines)
+
+
+def test_system_planner_prompt_and_app_notes_formatting() -> None:
+    from openfall_brain.providers.base import SYSTEM_PLANNER_PROMPT, format_perception_prompt
+
+    assert "logical display pixels" in SYSTEM_PLANNER_PROMPT
+    assert "cmd+c" in SYSTEM_PLANNER_PROMPT
+    assert "Observe -> Act -> Wait -> Replan" in SYSTEM_PLANNER_PROMPT
+
+    rendered = format_perception_prompt(
+        "Save draft",
+        {
+            "os": "windows",
+            "mode": "background",
+            "scope": "private_app",
+            "frame_meta": {"width": 1920, "height": 1080, "app_name": "Notepad"},
+            "app_notes": "Use Ctrl+S to save; avoid printing.",
+        },
+    )
+    assert "Client OS: windows" in rendered
+    assert "1920x1080 logical px" in rendered
+    assert "Saved app notes:" in rendered
+    assert "Use Ctrl+S to save" in rendered

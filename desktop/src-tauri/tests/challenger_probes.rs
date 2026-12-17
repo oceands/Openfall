@@ -1223,6 +1223,17 @@ fn probe_macos_cross_platform_helpers_and_target_match() {
 
     // bgra_stride_to_rgba rejects short buffers
     assert!(bgra_stride_to_rgba(2, 2, 8, &[0u8; 8]).is_err());
+
+    // macOS capture uses ScreenCaptureKit instead of removed CGWindowListCreateImage
+    let macos_cap_src = std::fs::read_to_string(
+        manifest_dir().join("src/driver/macos/capture.rs"),
+    )
+    .expect("read macos/capture.rs");
+    assert!(
+        !macos_cap_src.contains("CGWindowListCreateImage"),
+        "macOS capture must not use deprecated/removed CGWindowListCreateImage"
+    );
+    assert!(macos_cap_src.contains("openfall_sck_capture"));
     // Validates valid schema for SessionAckPayload
     let env = Envelope::new(
         MessageType::SessionAck,

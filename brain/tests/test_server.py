@@ -439,3 +439,144 @@ async def test_multi_turn_planner_waits_for_action_result_and_replans() -> None:
     kinds = [m["payload"]["command"]["kind"] for m in emitted if m["type"] == "action.command"]
     assert kinds == ["click", "type", "done"]
     await session.close()
+
+
+@pytest.mark.asyncio
+async def test_session_injects_app_notes_and_stale_and_risky_pixel(tmp_path) -> None:
+    from openfall_brain.providers.base import format_perception_prompt
+    from openfall_brain.routines.store import RoutineStore
+
+    store = RoutineStore(root_dir=tmp_path)
+    store.set_app_notes("Notepad", "Press Ctrl+S only after checking title; token=sk-secret-value-12345")
+
+    captured: list[str] = []
+
+    class _NoteCapturingProvider(LlmProvider):
+        name = "note_test"
+
+        def __init__(self) -> None:
+            super().__init__(model="notes")
+            self.turn = 0
+
+        async def stream_plan_lines(
+            self, prompt: str, perception: dict[str, Any] | None = None
+        ) -> AsyncIterator[str]:
+            self.turn += 1
+            captured.append(format_perception_prompt(prompt, perception))
+            if self.turn == 1:
+                yield "CLICK 10 20"
+            else:
+                yield "CLICK 150 215"
+                yield 'DONE "finished"'
+
+        async def complete_json(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+            del prompt, schema
+            return {"route": "plan", "confidence": 1.0, "rationale": "ok"}
+
+    emitted: list[dict[str, Any]] = []
+    session = BrainSession(
+        config=BrainConfig(max_plan_turns=3, mode="drive"),
+        emit=lambda msg: emitted.append(msg),
+        provider_override=_NoteCapturingProvider(),
+        routine_store=store,
+    )
+    await session.handle_envelope(_hello(mode="drive", drive_opt_in=True))
+    await session.handle_envelope(
+        make_envelope(
+            "perception.frame_meta",
+            {
+                "frame_seq": 1,
+                "width": 1280,
+                "height": 720,
+                "scope": "private_app",
+                "app_name": "Notepad",
+                "is_elevated_admin": False,
+                "frame_hash": "samehash01",
+                "filtered_animated_banner": False,
+            },
+        )
+    )
+    await session.handle_envelope(
+        make_envelope(
+            "perception.a11y_tree",
+            {
+                "frame_seq": 1,
+                "app_pid": 111,
+                "app_start_time_ns": 999,
+                "app_name": "Notepad",
+                "window_title": "Untitled - Notepad",
+                "is_elevated_admin": False,
+                "elements": [
+                    {
+                        "tag": "#5",
+                        "role": "button",
+                        "name": "Delete All",
+                        "value": None,
+                        "bounds": {"x": 100, "y": 200, "w": 120, "h": 40},
+                        "enabled": True,
+                        "focused": False,
+                        "is_password": False,
+                        "patterns": ["invoke"],
+                    }
+                ],
+            },
+        )
+    )
+
+    await session.handle_envelope(make_envelope("user.text", {"text": "test notes and pixel"}))
+    for _ in range(60):
+        if any(m["type"] == "action.command" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    first_cmd = next(m for m in emitted if m["type"] == "action.command")
+    await session.handle_envelope(
+        make_envelope(
+            "action.result",
+            {
+                "action_id": first_cmd["payload"]["action_id"],
+                "task_id": first_cmd["payload"]["task_id"],
+                "ok": True,
+                "executed": True,
+                "mode": "drive",
+                "message": "clicked",
+                "duration_ms": 2.0,
+            },
+        )
+    )
+    # Keep same frame_hash to trigger stale hint on Turn 2
+    await session.handle_envelope(
+        make_envelope(
+            "perception.frame_meta",
+            {
+                "frame_seq": 2,
+                "width": 1280,
+                "height": 720,
+                "scope": "private_app",
+                "app_name": "Notepad",
+                "is_elevated_admin": False,
+                "frame_hash": "samehash01",
+                "filtered_animated_banner": False,
+            },
+        )
+    )
+
+    # Turn 2 attempts pixel click on Delete All -> must trigger safety.confirm_request!
+    for _ in range(80):
+        if any(m["type"] == "safety.confirm_request" for m in emitted):
+            break
+        await asyncio.sleep(0.01)
+
+    assert len(captured) >= 2
+    assert "Press Ctrl+S only after checking title" in captured[0]
+    assert "sk-secret-value-12345" not in captured[0]
+    assert "screen appeared unchanged" in captured[1].lower()
+
+    cfm = next(m for m in emitted if m["type"] == "safety.confirm_request")
+    await session.handle_envelope(
+        make_envelope(
+            "safety.confirm_response",
+            {"confirm_id": cfm["payload"]["confirm_id"], "approved": False},
+        )
+    )
+    await session.close()
