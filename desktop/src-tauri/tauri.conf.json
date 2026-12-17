@@ -14,19 +14,19 @@
     "windows": [
       {
         "label": "hud",
-        "title": "Openfall HUD",
+        "title": "Openfall",
         "url": "index.html?window=hud",
-        "width": 680,
-        "height": 160,
-        "x": 380,
-        "y": 18,
+        "width": 390,
+        "height": 490,
+        "x": 24,
+        "y": 24,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "resizable": false,
         "shadow": false,
-        "visible": true
+        "visible": false
       },
       {
         "label": "overlay",
@@ -49,8 +49,8 @@
         "label": "onboarding",
         "title": "Openfall Setup",
         "url": "index.html?window=onboarding",
-        "width": 760,
-        "height": 620,
+        "width": 820,
+        "height": 640,
         "center": true,
         "resizable": true,
         "visible": false
@@ -59,8 +59,8 @@
         "label": "settings",
         "title": "Openfall Settings",
         "url": "index.html?window=settings",
-        "width": 760,
-        "height": 640,
+        "width": 840,
+        "height": 670,
         "center": true,
         "resizable": true,
         "visible": false

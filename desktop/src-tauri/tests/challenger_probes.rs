@@ -320,7 +320,7 @@ fn probe_cross_layer_ipc_command_and_event_parity() {
     let mut rust_events = extract_openfall_events(&lib_rs);
     rust_events.extend(extract_openfall_events(&ws_rs));
     let ts_events = extract_openfall_events(&store_ts);
-    assert_eq!(rust_events.len(), 12, "expected 12 openfall://* events");
+    assert_eq!(rust_events.len(), 13, "expected 13 openfall://* events");
     assert_eq!(
         rust_events, ts_events,
         "Rust emitted events and TS listened events must match identically"

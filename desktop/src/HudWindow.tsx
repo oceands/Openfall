@@ -2,16 +2,23 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
+  Check,
+  ChevronDown,
+  Circle,
   Compass,
+  LockKeyhole,
+  Minus,
+  Pause,
   Keyboard,
   Mic,
-  MicOff,
   Send,
   Settings,
   Shield,
   Square,
   X,
 } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { BrandMark } from "./BrandMark";
 import { VoiceWaveform } from "./VoiceWaveform";
 import {
   micCapture,
@@ -37,8 +44,10 @@ export const HudWindow: React.FC = () => {
   const liveMode = useOpenfallStore((s) => s.live_mode);
   const statusState = useOpenfallStore((s) => s.status_state);
   const activeStep = useOpenfallStore((s) => s.active_step);
-  const stepIndex = useOpenfallStore((s) => s.step_index);
-  const stepTotal = useOpenfallStore((s) => s.step_total);
+  const cursor = useOpenfallStore((s) => s.cursor);
+  const activity = useOpenfallStore((s) => s.activity);
+  const activityTitle = useOpenfallStore((s) => s.activityTitle);
+  const confirmRequest = useOpenfallStore((s) => s.confirmRequest);
   const isAdminWarning = useOpenfallStore((s) => s.is_elevated_admin_warning);
   const voiceInputMode = useOpenfallStore((s) => s.voice_input_mode);
   const partialTranscript = useOpenfallStore((s) => s.partialTranscript);
@@ -64,6 +73,8 @@ export const HudWindow: React.FC = () => {
   const [textDraft, setTextDraft] = useState("");
   const [driveHint, setDriveHint] = useState<string | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
+  const activityScrollRef = useRef<HTMLDivElement | null>(null);
+  const followActivityRef = useRef(true);
   const pttPressTimeRef = useRef<number>(0);
   const pttLatchedRef = useRef<boolean>(false);
   const lastEscRef = useRef<number>(0);
@@ -195,6 +206,14 @@ export const HudWindow: React.FC = () => {
     }
   }, [voiceInputMode]);
 
+  useEffect(() => {
+    followActivityRef.current = true;
+  }, [activityTitle]);
+  useEffect(() => {
+    const card = activityScrollRef.current;
+    if (card && followActivityRef.current) card.scrollTop = card.scrollHeight;
+  }, [activity, lastReply, activityTitle]);
+
   const handleModeSelect = (nextMode: ExecutionMode) => {
     if (nextMode === "drive" && !driveOptIn) {
       setDriveHint("Enable Drive mode opt-in in Settings first.");
@@ -219,211 +238,132 @@ export const HudWindow: React.FC = () => {
       : privacyLabel ||
         `${perceptionScope === "private_app" ? "Private App" : "Screen"} -> ${provider}`;
 
-  const stepLabel =
-    activeStep ||
-    (stepTotal && stepTotal > 0
-      ? `Step ${Math.min((stepIndex ?? 0) + 1, stepTotal)}/${stepTotal}`
-      : statusState && statusState !== "idle"
-      ? statusState
-      : "");
+  const MODE_DESCRIPTIONS: Record<ExecutionMode, string> = {
+    dry_run: "Previews actions without changing anything.",
+    background: "Works inside your apps. Your pointer stays put.",
+    drive: "Controls your pointer. Move it to take over.",
+    guide: "Shows you where to go without taking action.",
+  };
+  const busy = pttActive || confirmRequest !== null ||
+    ["listening", "thinking", "acting", "guiding", "waiting_confirm"].includes(cursor.state) ||
+    (!isTauri() && statusState === "thinking");
+  const status = !connected ? "Connecting" : lastError ? "Needs attention" :
+    pttActive || cursor.state === "listening" ? "Listening" :
+    cursor.state === "paused_human" ? "Paused" : confirmRequest || cursor.state === "waiting_confirm" ? "Needs approval" :
+    cursor.state === "thinking" ? "Thinking" : busy ? "Working" : "Ready";
+  const warning = driveHint || micError || (lastError ? lastError.message : null);
+  const title = activityTitle || (busy ? partialTranscript || activeStep || "Working on your request" : "");
+
+  const handleStop = () => {
+    if (pttActive) void stopVoice();
+    void triggerStop("hud_stop", true);
+  };
 
   return (
-    <div className="hud-root">
-      <div className="hud-bar">
-        <div className="hud-row">
-          <div
-            className="hud-brand"
-            data-tauri-drag-region=""
-            title={connected ? "Brain connected" : "Waiting for Brain"}
-          >
-            <span className={`hud-dot ${connected ? "" : "offline"}`} />
-          </div>
-
-          <button
-            type="button"
-            className={`hud-ptt-btn ${pttActive ? "active" : ""}`}
-            onClick={toggleVoiceClick}
-            title="Push-to-talk (Ctrl+Space hold or tap)"
-          >
-            {pttActive ? <Mic size={14} /> : <MicOff size={14} />}
-            <span>{pttActive ? "Listening" : "Ctrl+Space"}</span>
-          </button>
-
-          {voiceInputMode === "voice" ? (
-            <div className="hud-input-wrap">
-              <VoiceWaveform
-                audioLevel={audioLevel}
-                vadActive={vadActive}
-                active={pttActive}
-              />
-              <div
-                className={`hud-transcript ${
-                  partialTranscript ? "" : "placeholder"
-                }`}
-                title={partialTranscript || "Ready for voice command"}
-              >
-                {partialTranscript || "Say a command or press Ctrl+D to type..."}
-              </div>
-              {transcriptEngine && (
-                <span
-                  style={{
-                    fontSize: "10px",
-                    color: "#64748b",
-                    flexShrink: 0,
-                  }}
-                >
-                  {transcriptEngine}
-                </span>
-              )}
-            </div>
-          ) : (
-            <form className="hud-input-wrap" onSubmit={handleSubmitText}>
-              <input
-                ref={textInputRef}
-                type="text"
-                className="hud-text-input"
-                value={textDraft}
-                onChange={(e) => setTextDraft(e.target.value)}
-                placeholder="Type an instruction (Enter to run, Ctrl+D for voice)..."
-              />
-              <button
-                type="submit"
-                className="hud-icon-btn"
-                title="Send instruction"
-                style={{ width: 24, height: 24 }}
-              >
-                <Send size={12} />
-              </button>
-            </form>
-          )}
-
-          <button
-            type="button"
-            className="hud-icon-btn"
-            onClick={toggleVoiceInputMode}
-            title="Switch Voice / Text input (Ctrl/Cmd+D)"
-          >
-            {voiceInputMode === "voice" ? (
-              <Keyboard size={14} />
-            ) : (
-              <Mic size={14} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="hud-stop-btn"
-            onClick={() => {
-              if (pttActive) {
-                void stopVoice();
-              }
-              void triggerStop("hud_stop", true);
-            }}
-            title="Stop active task (Double-Esc emergency stop)"
-          >
-            <Square size={11} fill="currentColor" />
-            <span>Stop</span>
-          </button>
-
-          <button
-            type="button"
-            className="hud-icon-btn"
-            onClick={() => void openWindow("settings")}
-            title="Settings"
-          >
-            <Settings size={14} />
-          </button>
-
-          <button
-            type="button"
-            className="hud-icon-btn"
-            onClick={() => void openWindow("onboarding")}
-            title="Setup Wizard"
-          >
-            <Compass size={14} />
-          </button>
+    <main className="assistant-window" aria-label="Openfall assistant">
+      <header className="assistant-header">
+        <div className="assistant-brand" data-tauri-drag-region="">
+          <BrandMark size={30} />
         </div>
-
-        <div className="hud-meta-row">
-          <div className="mode-pills" role="group" aria-label="Execution Mode">
-            {MODE_OPTIONS.map((opt) => {
-              const isActive = mode === opt.id;
-              const isLocked = opt.id === "drive" && !driveOptIn;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`mode-pill-btn ${
-                    isActive ? `active ${opt.id}` : ""
-                  } ${isLocked ? "locked" : ""}`}
-                  onClick={() => handleModeSelect(opt.id)}
-                  title={
-                    isLocked
-                      ? "Drive requires explicit opt-in in Settings"
-                      : `Switch to ${opt.label} mode`
-                  }
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="hud-badges">
-            {stepLabel && (
-              <span className="badge-chip step" title={stepLabel}>
-                {stepLabel}
-              </span>
-            )}
-
-            {isAdminWarning && (
-              <span
-                className="badge-chip admin-warn"
-                title="Foreground window is elevated/Admin; UI automation may be blocked by OS UIPI"
-              >
-                <AlertTriangle size={11} />
-                Admin Window
-              </span>
-            )}
-
-            <span className="badge-chip privacy" title={formattedPrivacy}>
-              <Shield size={11} />
-              {formattedPrivacy}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {(driveHint || micError || lastError || lastReply) && (
-        <div
-          className={`hud-toast ${
-            driveHint || micError || lastError ? "" : "info"
-          }`}
-          role="status"
-        >
-          <span>
-            {driveHint ||
-              micError ||
-              (lastError
-                ? `${lastError.code}: ${lastError.message}`
-                : lastReply)}
+        <div className="assistant-controls">
+          <span className="connection-status" data-status={status} role="status">
+            <span className="status-dot" />{status}
           </span>
-          <button
-            type="button"
-            className="hud-icon-btn"
-            style={{ width: 20, height: 20 }}
-            onClick={() => {
-              setDriveHint(null);
-              setMicError(null);
-              clearError();
-              clearReply();
-            }}
-            aria-label="Dismiss alert"
-          >
-            <X size={11} />
+          <button type="button" className="icon-button" aria-label="Settings" title="Settings"
+            onClick={() => void openWindow("settings")}><Settings size={17} /></button>
+          <button type="button" className="icon-button" aria-label="Hide assistant" title="Hide to tray"
+            onClick={() => { if (isTauri()) void getCurrentWindow().hide(); }}><Minus size={17} /></button>
+        </div>
+      </header>
+
+      <section className={`command-box ${pttActive ? "recording" : ""}`} aria-label="Ask Openfall">
+        <button type="button" className="command-mic" aria-label={pttActive ? "Stop listening" : "Start listening"}
+          aria-pressed={pttActive} onClick={toggleVoiceClick} title="Push-to-talk (Ctrl+Space)">
+          {pttActive ? <Square size={15} fill="currentColor" /> : <Mic size={19} />}
+        </button>
+        {voiceInputMode === "voice" ? (
+          <div className="command-voice">
+            <button className="command-placeholder" type="button" onClick={toggleVoiceInputMode}
+              title="Switch to text input (Ctrl+D)">{pttActive ? "Listening..." : "Ask Openfall anything"}</button>
+            {pttActive && <VoiceWaveform audioLevel={audioLevel} vadActive={vadActive} active />}
+            {!pttActive && <kbd>Ctrl Space</kbd>}
+          </div>
+        ) : (
+          <form className="command-form" onSubmit={handleSubmitText}>
+            <input ref={textInputRef} value={textDraft} onChange={(e) => setTextDraft(e.target.value)}
+              placeholder="Ask anything..." aria-label="Type an instruction" />
+            <button type="submit" className="icon-button" aria-label="Send instruction" disabled={!textDraft.trim()}>
+              <Send size={16} />
+            </button>
+          </form>
+        )}
+        <button type="button" className="icon-button input-switch" aria-label={voiceInputMode === "voice" ? "Switch to text input" : "Switch to voice input"}
+          title="Switch voice/text (Ctrl+D)" onClick={toggleVoiceInputMode}>
+          {voiceInputMode === "voice" ? <Keyboard size={16} /> : <Mic size={16} />}
+        </button>
+      </section>
+      {(pttActive || (partialTranscript && cursor.state === "listening")) && (
+        <div className="voice-caption" title={transcriptEngine || undefined}>{partialTranscript || "Speak your request"}</div>
+      )}
+      <section className="mode-section" aria-label="Execution mode">
+        <div className="mode-pills" role="group" aria-label="Execution mode">
+          {MODE_OPTIONS.map((opt) => (
+            <button key={opt.id} type="button" className={`mode-pill-btn ${mode === opt.id ? "active" : ""}`}
+              aria-pressed={mode === opt.id} onClick={() => handleModeSelect(opt.id)}
+              title={opt.id === "drive" && !driveOptIn ? "Drive requires opt-in in Settings" : MODE_DESCRIPTIONS[opt.id]}>
+              {opt.label}{opt.id === "drive" && !driveOptIn && <LockKeyhole size={10} />}
+            </button>
+          ))}
+        </div>
+        <p>{MODE_DESCRIPTIONS[mode]}</p>
+      </section>
+      <div className="assistant-divider" />
+      <section className="activity-section" aria-label="Task activity">
+        <div className="section-heading"><span>Activity</span>
+          <button type="button" className="stop-button" onClick={handleStop} title="Emergency stop (Esc twice)">
+            <Square size={10} fill="currentColor" /> Stop
           </button>
         </div>
-      )}
-    </div>
+        <div className="activity-card" aria-live="polite" ref={activityScrollRef}
+          onScroll={(event) => {
+            const card = event.currentTarget;
+            followActivityRef.current = card.scrollHeight - card.scrollTop - card.clientHeight < 24;
+          }}>
+          {title || activity.length || lastReply ? <>
+            <div className="activity-title"><strong>{title || "Current task"}</strong>
+              {busy && <span className="working-dot" aria-label="In progress" />}
+            </div>
+            {activity.length > 0 && <ol className="activity-list">
+              {activity.map((step) => (
+                <li key={step.action_id} data-phase={step.phase} data-result={step.human_takeover || (step.phase === "started" && !busy) ? "paused" : step.ok === false ? "error" : step.ok ? "ok" : "pending"}>
+                  <span className="activity-marker">{step.human_takeover || (step.phase === "started" && !busy) ? <Pause size={12} /> : step.phase === "started" ? <Circle size={14} /> : step.ok === false ? <X size={13} /> : <Check size={13} />}</span>
+                  <span className="activity-label">{step.label.replace(/([a-z])([A-Z])/g, "$1 $2")}{step.phase === "finished" && step.ok && !step.executed && <small> &middot; Simulated</small>}</span>
+                  {step.duration_ms != null && <span className="activity-time">{step.duration_ms < 1000 ? `${Math.round(step.duration_ms)} ms` : `${(step.duration_ms / 1000).toFixed(1)} s`}</span>}
+                </li>
+              ))}
+            </ol>}
+            {busy && activity.length === 0 && <p className="activity-message">{status === "Needs approval" ? "Waiting for your approval" : status === "Listening" ? "Listening for your request..." : "Preparing your request..."}</p>}
+            {lastReply && <div className="activity-reply">{lastReply}</div>}
+            {!busy && !lastReply && activeStep && activeStep !== title && <div className="activity-reply">{activeStep}</div>}
+          </> : <div className="activity-empty">
+            <div className="empty-mark"><BrandMark size={38} wordmark={false} /></div>
+            <strong>Ready when you are.</strong>
+            <span>Speak or type a request to get started.</span>
+          </div>}
+        </div>
+        {(warning || isAdminWarning) && <div className="assistant-warning" role="alert">
+          <AlertTriangle size={15} /><span>{warning || "Elevated app detected. Automation may be restricted."}</span>
+          {warning && <button type="button" className="icon-button" aria-label="Dismiss message" onClick={() => {
+            setDriveHint(null); setMicError(null); clearError(); clearReply();
+          }}><X size={14} /></button>}
+        </div>}
+      </section>
+      <footer className="assistant-footer">
+        <button type="button" className="privacy-link" title={formattedPrivacy} onClick={() => void openWindow("settings")}>
+          <Shield size={14} /><span>{perceptionScope === "private_app" ? boundTarget?.app_name || "Private app" : "Screen access"} &middot; {provider}</span><ChevronDown size={12} />
+        </button>
+        <button className="icon-button" type="button" title="Setup" aria-label="Setup" onClick={() => void openWindow("onboarding")}><Compass size={15} /></button>
+      </footer>
+    </main>
   );
 };

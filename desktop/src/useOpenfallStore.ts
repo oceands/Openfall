@@ -119,6 +119,18 @@ export interface CursorStatePayload {
   label?: string;
 }
 
+export interface ActionActivity {
+  action_id: string;
+  task_id: string;
+  label: string;
+  mode: ExecutionMode;
+  phase: "started" | "finished";
+  ok?: boolean;
+  executed?: boolean;
+  duration_ms?: number;
+  human_takeover?: boolean;
+}
+
 export interface SafetyConfirmRequestPayload {
   confirm_id: string;
   task_id: string;
@@ -335,6 +347,9 @@ async function safeInvoke<T>(
 }
 
 export interface OpenfallStoreState extends AppStateSnapshot {
+  activityTaskId: string | null;
+  activityTitle: string;
+  activity: ActionActivity[];
   partialTranscript: string;
   transcriptEngine: string;
   transcriptLatencyMs: number;
@@ -403,6 +418,9 @@ export interface OpenfallStoreState extends AppStateSnapshot {
 
 export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   ...INITIAL_SNAPSHOT,
+  activityTaskId: null,
+  activityTitle: "",
+  activity: [],
   partialTranscript: "",
   transcriptEngine: "",
   transcriptLatencyMs: 0,
@@ -447,7 +465,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
         active_confirm_id: snap.active_confirm_id ?? null,
         bound_target: snap.bound_target ?? null,
         confirmRequest: nextConfirm,
-        cursor: snap.cursor ? { ...prev.cursor, ...snap.cursor } : prev.cursor,
+        cursor: snap.cursor ?? prev.cursor,
       };
     });
   },
@@ -504,6 +522,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
         partialTranscript: text,
         transcriptFinal: true,
         status_state: "thinking",
+        activityTitle: text,
+        activity: [],
       });
     });
   },
@@ -538,6 +558,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
         confirmRequest: null,
         pttActive: false,
         status_state: "idle",
+        cursor: { state: "idle" },
+        active_task_id: null,
         active_step: undefined,
       });
     }
@@ -851,7 +873,16 @@ export async function initOpenfallEvents(): Promise<() => void> {
   unlisteners.push(
     await listen<StatusUpdatePayload>("openfall://status", (event) => {
       const p = event.payload;
+      const previous = useOpenfallStore.getState();
+      const newTask = p.state === "thinking" && p.task_id && p.task_id !== previous.activityTaskId;
       useOpenfallStore.setState({
+        ...(newTask ? {
+          activityTaskId: p.task_id,
+          activityTitle: p.active_step ?? "",
+          activity: [],
+          lastError: null,
+          lastReply: null,
+        } : {}),
         status_state: p.state,
         active_task_id: p.task_id ?? null,
         step_index: p.step_index ?? null,
@@ -878,6 +909,23 @@ export async function initOpenfallEvents(): Promise<() => void> {
   unlisteners.push(
     await listen<CursorStatePayload>("openfall://cursor", (event) => {
       useOpenfallStore.setState({ cursor: event.payload });
+    })
+  );
+
+  unlisteners.push(
+    await listen<ActionActivity>("openfall://action_activity", ({ payload }) => {
+      useOpenfallStore.setState((state) => {
+        const sameTask = state.activityTaskId === payload.task_id;
+        const activity = sameTask ? state.activity : [];
+        const entry = activity.find((step) => step.action_id === payload.action_id);
+        return {
+          activityTaskId: payload.task_id,
+          activityTitle: sameTask ? state.activityTitle : "",
+          activity: (entry
+            ? activity.map((step) => step.action_id === payload.action_id ? { ...step, ...payload } : step)
+            : [...activity, payload]).slice(-24),
+        };
+      });
     })
   );
 

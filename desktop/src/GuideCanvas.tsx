@@ -57,7 +57,7 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
   const arrowColors: string[] = [];
   for (const ann of annotations) {
     if (ann.kind === "arrow") {
-      const c = ann.color || "#38bdf8";
+      const c = ann.color || "#B6FF2E";
       if (!arrowColors.includes(c)) {
         arrowColors.push(c);
       }
@@ -94,7 +94,7 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
         </defs>
 
         {annotations.map((ann) => {
-          const color = ann.color || "#38bdf8";
+          const color = ann.color || "#B6FF2E";
           const rawBounds = resolveBounds(ann, a11yElements);
           const bounds =
             rawBounds ??
@@ -128,7 +128,7 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
                   width={Math.max(4, bounds.w)}
                   height={Math.max(4, bounds.h)}
                   rx="8"
-                  fill="rgba(56, 189, 248, 0.14)"
+                  fill="rgba(182, 255, 46, 0.16)"
                   stroke={color}
                   strokeWidth="2.5"
                 />
@@ -136,12 +136,12 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
                   <text
                     x={bounds.x}
                     y={Math.max(16, bounds.y - 8)}
-                    fill="#f8fafc"
+                    fill="#E2E8F0"
                     fontSize="12"
-                    fontWeight="600"
+                    fontWeight="500"
                     style={{
                       paintOrder: "stroke",
-                      stroke: "#0f172a",
+                      stroke: "#000F12",
                       strokeWidth: "4px",
                     }}
                   >
@@ -163,8 +163,8 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
                   cy={c.y}
                   rx={rx}
                   ry={ry}
-                  fill="rgba(250, 204, 21, 0.08)"
-                  stroke={ann.color || "#facc15"}
+                  fill="rgba(182, 255, 46, 0.10)"
+                  stroke={ann.color || "#B6FF2E"}
                   strokeWidth="2.5"
                 />
                 {ann.text && (
@@ -172,12 +172,12 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
                     x={c.x}
                     y={Math.max(18, c.y - ry - 8)}
                     textAnchor="middle"
-                    fill="#fef08a"
+                    fill="#E2E8F0"
                     fontSize="12"
-                    fontWeight="600"
+                    fontWeight="500"
                     style={{
                       paintOrder: "stroke",
-                      stroke: "#0f172a",
+                      stroke: "#000F12",
                       strokeWidth: "4px",
                     }}
                   >
@@ -212,12 +212,12 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
                   <text
                     x={origin.x}
                     y={Math.max(18, origin.y - 10)}
-                    fill="#e0f2fe"
+                    fill="#E2E8F0"
                     fontSize="12"
-                    fontWeight="600"
+                    fontWeight="500"
                     style={{
                       paintOrder: "stroke",
-                      stroke: "#0f172a",
+                      stroke: "#000F12",
                       strokeWidth: "4px",
                     }}
                   >
@@ -239,7 +239,7 @@ export const GuideCanvas: React.FC<GuideCanvasProps> = ({
           style={{
             left: `${Math.round(x)}px`,
             top: `${Math.round(y)}px`,
-            borderColor: ann.color || "rgba(56, 189, 248, 0.5)",
+            borderColor: ann.color || "rgba(182, 255, 46, 0.6)",
           }}
         >
           <div>{ann.text ?? ""}</div>

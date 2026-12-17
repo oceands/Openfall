@@ -233,4 +233,16 @@ fn test_openfall_core_e2e_confirm_action_and_emergency_stop() {
     assert!(recorded
         .iter()
         .any(|(name, _)| name == "openfall://confirm_request"));
+    let activity: Vec<_> = recorded
+        .iter()
+        .filter(|(name, payload)| name == "openfall://action_activity" && payload["action_id"] == "a-1")
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0]["phase"], "started");
+    assert_eq!(activity[0]["task_id"], "t-1");
+    assert_eq!(activity[1]["phase"], "finished");
+    assert_eq!(activity[1]["ok"], true);
+    assert_eq!(activity[1]["executed"], true);
+    assert!(activity[1]["duration_ms"].as_f64().is_some());
 }

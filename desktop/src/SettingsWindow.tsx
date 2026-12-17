@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { BrandMark } from "./BrandMark";
 import {
   BookOpen,
   Cpu,
@@ -18,6 +19,14 @@ import {
 } from "./useOpenfallStore";
 
 type SettingsTab = "models" | "secrets" | "safety" | "voice" | "routines";
+
+const SETTINGS_TABS = [
+  { id: "models", name: "AI & privacy", icon: Cpu, description: "Choose your provider, model and what Openfall can see." },
+  { id: "secrets", name: "API keys", icon: KeyRound, description: "Manage credentials stored in your operating system." },
+  { id: "safety", name: "Control & safety", icon: Shield, description: "Manage how Openfall interacts with your applications." },
+  { id: "voice", name: "Voice", icon: Radio, description: "Choose speech recognition and spoken replies." },
+  { id: "routines", name: "Routines", icon: BookOpen, description: "Save repeatable actions and notes for your apps." },
+] as const;
 
 export const SettingsWindow: React.FC = () => {
   const [tab, setTab] = useState<SettingsTab>("models");
@@ -168,60 +177,31 @@ export const SettingsWindow: React.FC = () => {
   };
 
   return (
-    <div className="panel-shell">
-      <div className="panel-header">
-        <div>
-          <h1 className="panel-title">Openfall Settings</h1>
-          <p className="panel-subtitle">
-            Providers, OS Keyring secrets, execution guardrails, local ONNX STT,
-            Live mode, and routines.
-          </p>
-        </div>
-      </div>
-
-      <div className="tabs-bar" role="tablist">
-        <button
-          type="button"
-          className={`tab-btn ${tab === "models" ? "active" : ""}`}
-          onClick={() => setTab("models")}
-        >
-          Models &amp; Scope
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === "secrets" ? "active" : ""}`}
-          onClick={() => setTab("secrets")}
-        >
-          OS Keyring Secrets
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === "safety" ? "active" : ""}`}
-          onClick={() => setTab("safety")}
-        >
-          Modes, Safety &amp; Live
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === "voice" ? "active" : ""}`}
-          onClick={() => setTab("voice")}
-        >
-          Voice &amp; ONNX STT
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === "routines" ? "active" : ""}`}
-          onClick={() => setTab("routines")}
-        >
-          Routines &amp; App Notes
-        </button>
-      </div>
+    <div className="panel-shell settings-shell">
+      <aside className="panel-sidebar settings-sidebar">
+        <BrandMark size={34} />
+        <h1 className="sidebar-title">Settings</h1>
+        <nav className="tabs-bar" aria-label="Settings categories">
+          {SETTINGS_TABS.map(({ id, name, icon: Icon }) => (
+            <button key={id} type="button" className={`tab-btn ${tab === id ? "active" : ""}`}
+              aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); setNotice(null); }}>
+              <Icon size={18} /><span>{name}</span>
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <main className="panel-content settings-content">
+        <header className="panel-header">
+          <span className="section-kicker">SETTINGS</span>
+          <h2 className="panel-title">{SETTINGS_TABS.find((item) => item.id === tab)?.name}</h2>
+          <p className="panel-subtitle">{SETTINGS_TABS.find((item) => item.id === tab)?.description}</p>
+        </header>
 
       {tab === "models" && (
         <div className="card">
           <h2 className="card-title">
-            <Cpu size={16} color="#38bdf8" />
-            Provider, Model &amp; Fast Decide Configuration
+            <Cpu size={16} />
+            AI configuration
           </h2>
           <div className="field-grid">
             <div className="field-group">
@@ -319,13 +299,13 @@ export const SettingsWindow: React.FC = () => {
                   })
                 }
               >
-                <option value="fullscreen_pixels">fullscreen_pixels</option>
-                <option value="private_app">private_app</option>
+                <option value="fullscreen_pixels">Entire screen</option>
+                <option value="private_app">Private app only</option>
               </select>
             </div>
-            <div className="field-group">
+            <div className="field-group field-wide">
               <label className="field-label" htmlFor="set-target-app">
-                Target App (Private / Background)
+                Target app (Private / Background)
               </label>
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                 <select
@@ -387,7 +367,7 @@ export const SettingsWindow: React.FC = () => {
       {tab === "secrets" && (
         <div className="card">
           <h2 className="card-title">
-            <KeyRound size={16} color="#38bdf8" />
+            <KeyRound size={16} />
             OS Keyring Secrets (Never Saved to Disk)
           </h2>
           {SECRET_KEY_NAMES.map((keyName) => {
@@ -395,7 +375,7 @@ export const SettingsWindow: React.FC = () => {
             return (
               <div key={keyName} className="toggle-row">
                 <div style={{ minWidth: 185 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 500 }}>
                     {keyName}
                   </div>
                   <div
@@ -449,7 +429,7 @@ export const SettingsWindow: React.FC = () => {
       {tab === "safety" && (
         <div className="card">
           <h2 className="card-title">
-            <Shield size={16} color="#fbbf24" />
+            <Shield size={16} />
             Execution Modes, Drive Opt-In &amp; Live Mode
           </h2>
 
@@ -481,10 +461,10 @@ export const SettingsWindow: React.FC = () => {
 
           <div className="toggle-row">
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>
                 Explicit Drive Mode Opt-In
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                 Allows tagged SendInput / CGEvent OS input. Yields immediately
                 if human mouse moves.
               </div>
@@ -507,16 +487,16 @@ export const SettingsWindow: React.FC = () => {
               <div
                 style={{
                   fontSize: 13,
-                  fontWeight: 600,
+                  fontWeight: 500,
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
                 }}
               >
-                <Radio size={14} color="#818cf8" />
+                <Radio size={14} />
                 Live Mode (Gemini Live / OpenAI Realtime)
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                 Streams real-time audio &amp; frames; all tool calls route
                 through the mandatory 30s LiveToolGate confirmation pill.
               </div>
@@ -554,10 +534,10 @@ export const SettingsWindow: React.FC = () => {
 
           <div className="toggle-row">
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>
                 Spoken TTS Narration
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                 Off by default. Uses OS native speech synthesis via the Brain.
               </div>
             </div>
@@ -575,8 +555,8 @@ export const SettingsWindow: React.FC = () => {
             {onnxModelsInfo.map((m) => (
               <div key={m.key} className="toggle-row">
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{m.key}</div>
-                  <div style={{ fontSize: 11, color: "#94a3b8" }}>
+                  <div style={{ fontSize: 13, fontWeight: 500 }}>{m.key}</div>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
                     {m.repo_id} ({m.revision})
                   </div>
                 </div>
@@ -636,20 +616,20 @@ export const SettingsWindow: React.FC = () => {
           {routineProposals.length > 0 && (
             <div className="card">
               <h2 className="card-title">
-                <Plus size={16} color="#38bdf8" />
+                <Plus size={16} />
                 Suggested Semantic Routines
               </h2>
               {routineProposals.map((p) => (
                 <div key={p.name} className="toggle-row">
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>
                       {p.name}{" "}
-                      <span style={{ color: "#94a3b8", fontWeight: 400 }}>
+                      <span style={{ color: "var(--muted)", fontWeight: 400 }}>
                         ({p.step_count} steps)
                       </span>
                     </div>
                     {p.description && (
-                      <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                         {p.description}
                       </div>
                     )}
@@ -686,7 +666,7 @@ export const SettingsWindow: React.FC = () => {
 
           <div className="card">
             <h2 className="card-title">
-              <Play size={16} color="#34d399" />
+              <Play size={16} />
               Saved Routines
             </h2>
             {routines.length === 0 ? (
@@ -695,14 +675,14 @@ export const SettingsWindow: React.FC = () => {
               routines.map((r) => (
                 <div key={r.name} className="toggle-row">
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>
                       {r.name}{" "}
-                      <span style={{ color: "#94a3b8", fontWeight: 400 }}>
+                      <span style={{ color: "var(--muted)", fontWeight: 400 }}>
                         ({r.step_count} steps)
                       </span>
                     </div>
                     {r.description && (
-                      <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                         {r.description}
                       </div>
                     )}
@@ -780,7 +760,7 @@ export const SettingsWindow: React.FC = () => {
 
           <div className="card">
             <h2 className="card-title">
-              <BookOpen size={16} color="#38bdf8" />
+              <BookOpen size={16} />
               Per-App Notes (Secret-Scrubbed)
             </h2>
             <div style={{ display: "flex", gap: 8 }}>
@@ -816,19 +796,11 @@ export const SettingsWindow: React.FC = () => {
       )}
 
       {notice && (
-        <div
-          style={{
-            fontSize: 12.5,
-            color: "#bae6fd",
-            background: "rgba(14, 116, 144, 0.22)",
-            border: "1px solid rgba(56, 189, 248, 0.35)",
-            borderRadius: 9,
-            padding: "8px 12px",
-          }}
-        >
+        <div className="panel-notice" role="status">
           {notice}
         </div>
       )}
+      </main>
     </div>
   );
 };

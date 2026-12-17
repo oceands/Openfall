@@ -657,7 +657,7 @@ fn setup_tray(app: &AppHandle, managed: Arc<ManagedApp>) -> tauri::Result<()> {
     let mode_bg = MenuItemBuilder::with_id("mode_background", "Mode: Background").build(app)?;
     let mode_drive = MenuItemBuilder::with_id("mode_drive", "Mode: Drive").build(app)?;
     let mode_guide = MenuItemBuilder::with_id("mode_guide", "Mode: Guide").build(app)?;
-    let toggle_hud = MenuItemBuilder::with_id("toggle_hud", "Toggle HUD").build(app)?;
+    let toggle_hud = MenuItemBuilder::with_id("toggle_hud", "Show / Hide Openfall").build(app)?;
     let open_settings = MenuItemBuilder::with_id("open_settings", "Settings...").build(app)?;
     let open_onboarding =
         MenuItemBuilder::with_id("open_onboarding", "Setup Wizard...").build(app)?;
@@ -966,6 +966,20 @@ pub fn run() {
 
             if let Some(overlay) = handle.get_webview_window("overlay") {
                 let _ = overlay.set_ignore_cursor_events(true);
+            }
+            if let Some(panel) = handle.get_webview_window("hud") {
+                if let (Ok(Some(monitor)), Ok(size)) =
+                    (panel.primary_monitor(), panel.outer_size())
+                {
+                    let area = monitor.work_area();
+                    let margin = (16.0 * monitor.scale_factor()).round() as i32;
+                    let x = area.position.x + (area.size.width as i32 - size.width as i32 - margin).max(0);
+                    let y = area.position.y + margin;
+                    let _ = panel.set_position(tauri::PhysicalPosition::new(x, y));
+                }
+                if prefs.onboarding_completed {
+                    let _ = panel.show();
+                }
             }
             if !prefs.onboarding_completed {
                 if let Some(ob) = handle.get_webview_window("onboarding") {

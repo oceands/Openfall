@@ -1,6 +1,6 @@
 # Openfall
 
-Open-source (MIT-licensed), cross-platform (**Windows** and **macOS**) Skydive-style AI desktop automation interface built with **Tauri v2** (Rust core, native OS drivers, React/TypeScript UI) and a **Python 3.11+ AI Brain**.
+Open-source (MIT-licensed), cross-platform (**Windows** and **macOS**) AI desktop automation interface built with **Tauri v2** (Rust core, native OS drivers, React/TypeScript UI) and a **Python 3.11+ AI Brain**.
 
 Openfall implements both **Phase 1** (fast streaming execution, zero-SDK provider adapters, voice/STT/TTS, strict privacy boundaries, and OS safety guardrails) and **Phase 2** (Gemini Live & OpenAI Realtime, 1-click on-device ONNX STT, MCP server, semantic routines & per-app notes, CI & native packaging).
 
@@ -13,8 +13,8 @@ Openfall implements both **Phase 1** (fast streaming execution, zero-SDK provide
 | Tauri v2 Desktop Shell (desktop/)                                           |
 |                                                                             |
 |  React / TypeScript UI (desktop/src/)                                       |
-|   - HudWindow (top-center floating bar, PTT/text, mode pill, privacy badge) |
-|   - OverlayWindow (click-through canvas: 7-state AiCursor, GuideCanvas,     |
+|   - HudWindow (compact assistant panel, voice/text, modes, task activity) |
+|   - OverlayWindow (click-through canvas: animated AiCursor, GuideCanvas,     |
 |                    30s ConfirmPill with pointer pass-through outside pill)  |
 |   - OnboardingWindow (6-step setup wizard) & SettingsWindow                 |
 |                                                                             |
@@ -45,6 +45,10 @@ Openfall implements both **Phase 1** (fast streaming execution, zero-SDK provide
 ```
 
 ---
+
+## Brand and interface
+
+Openfall uses the Electric Lime & Carbon identity. The desktop assistant, onboarding, settings, guide overlay, cursor, and native launcher share the same visual system. See the [brand kit](desktop/brand/README.md) for assets, tokens and motion states.
 
 ## Capabilities
 
@@ -83,7 +87,7 @@ Openfall implements both **Phase 1** (fast streaming execution, zero-SDK provide
   - `private_app`: Bound fail-closed to a single foreground app by `pid` + `start_time_ns`, capturing pixels + `#N` accessibility tags in parallel.
 - **Password Field Exclusion**: `UIA_IsPasswordPropertyId` (Windows) and `AXSecureTextField` (macOS) controls always report `value: null` and are excluded from interactive tags and overlay rendering.
 - **OS Keyring Secrets**: API keys live in Windows Credential Manager or macOS Keychain via Rust `keyring`, are injected only into the child Brain environment, and are scrubbed from logs/errors/notes.
-- **Code-Enforced Safety**: Mandatory 30-second confirmation pill (`Cancel` / `Allow Now`) before messaging, email, deletion, payment, credential entry, or Live tool execution; hard-blocked destructive shell strings; double-`Esc` emergency stop releasing all held keys; Windows elevated Admin foreground detection with HUD warning.
+- **Code-Enforced Safety**: Mandatory 30-second confirmation pill (`Cancel` / `Allow Now`) before messaging, email, deletion, payment, credential entry, or Live tool execution; hard-blocked destructive shell strings; double-`Esc` emergency stop releasing all held keys; Windows elevated Admin foreground detection with an assistant warning.
 
 ---
 

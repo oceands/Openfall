@@ -1,6 +1,6 @@
 # AGENTS.md — Openfall Coding Agent Guide
 
-Openfall is an open-source, ultra-low-latency desktop voice + vision computer-use agent for **Windows** and **macOS**. It separates a thin native OS driver & floating Tauri v2 desktop shell from a clean-room Python 3.11 AI Brain over a strict loopback WebSocket protocol.
+Openfall is an open-source, ultra-low-latency desktop voice + vision computer-use agent for **Windows** and **macOS**. It separates a thin native OS driver & compact Tauri v2 desktop assistant from a clean-room Python 3.11 AI Brain over a strict loopback WebSocket protocol.
 
 ---
 
@@ -19,8 +19,8 @@ Openfall is an open-source, ultra-low-latency desktop voice + vision computer-us
 2. **Frontend UI (`desktop/src/`, React 18 + TypeScript + Zustand)**
    - **State Store (`src/useOpenfallStore.ts`)**: Single IPC bridge (`safeInvoke` + `openfall://*` event listeners) and 16 kHz mono PCM Web Audio worklet mic capture.
    - **4 Windows**:
-     - `HudWindow.tsx`: Floating top control bar (`Ctrl+Space` PTT, voice/text toggle, mode pills `Dry-run`/`Background`/`Drive`/`Guide`, target/privacy badge).
-     - `OverlayWindow.tsx`: Click-through full-screen transparent overlay (`GuideCanvas.tsx` arrows/circles/highlights/cards, `AiCursor.tsx`, `ConfirmPill.tsx` 30s safety approval pill).
+     - `HudWindow.tsx`: Compact assistant panel with live action activity (`Ctrl+Space` PTT, voice/text toggle, mode controls `Dry-run`/`Background`/`Drive`/`Guide`, target/privacy scope).
+     - `OverlayWindow.tsx`: Click-through full-screen transparent overlay (`GuideCanvas.tsx` arrows/circles/highlights/cards, `AiCursor.tsx` animated companion, `ConfirmPill.tsx` 30s safety approval pill).
      - `SettingsWindow.tsx`: Provider/model config, Ollama/LM Studio model auto-discovery, Private/Background target app selector, OS Keyring secrets, ONNX STT model manager, Routines + auto-suggested semantic routine proposals + per-app notes.
      - `OnboardingWindow.tsx`: 6-step guided setup wizard with OS Keyring setup, local model scan, ONNX STT download, and macOS Accessibility / Screen Recording permission checks.
 

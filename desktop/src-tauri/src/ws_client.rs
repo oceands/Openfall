@@ -770,6 +770,16 @@ impl OpenfallCore {
         let start = Instant::now();
         let active_mode = self.state.lock().unwrap().mode;
         let scope = self.state.lock().unwrap().perception_scope;
+        let activity_label = payload.narration.as_deref()
+            .map(scrub_secrets)
+            .unwrap_or_else(|| format!("{:?}", payload.command.kind));
+        self.sink.emit_json("openfall://action_activity", serde_json::json!({
+            "action_id": &payload.action_id,
+            "task_id": &payload.task_id,
+            "label": &activity_label,
+            "mode": payload.mode,
+            "phase": "started",
+        }));
 
         // Resolve tag -> bounds/coords and target label from latest a11y map
         let mut resolved_cmd: CommandAction = payload.command.clone();
@@ -896,9 +906,7 @@ impl OpenfallCore {
                         let msg = "private_app mode has no bound PrivateTarget (fail-closed)"
                             .to_string();
                         self.emit_error("target_mismatch", &msg, false);
-                        let _ = self.send_envelope(
-                            MessageType::ActionResult,
-                            &ActionResultPayload {
+                        let result = ActionResultPayload {
                                 action_id: payload.action_id,
                                 task_id: Some(payload.task_id),
                                 ok: false,
@@ -908,8 +916,9 @@ impl OpenfallCore {
                                 error_code: Some("target_mismatch".to_string()),
                                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                                 human_takeover: None,
-                            },
-                        );
+                        };
+                        self.emit_action_activity(&result, &activity_label);
+                        let _ = self.send_envelope(MessageType::ActionResult, &result);
                         return;
                     }
                     bound
@@ -974,7 +983,22 @@ impl OpenfallCore {
             }
         };
 
+        self.emit_action_activity(&result_payload, &activity_label);
         let _ = self.send_envelope(MessageType::ActionResult, &result_payload);
+    }
+
+    fn emit_action_activity(&self, result: &ActionResultPayload, label: &str) {
+        self.sink.emit_json("openfall://action_activity", serde_json::json!({
+            "action_id": &result.action_id,
+            "task_id": &result.task_id,
+            "label": label,
+            "mode": result.mode,
+            "phase": "finished",
+            "ok": result.ok,
+            "executed": result.executed,
+            "duration_ms": result.duration_ms,
+            "human_takeover": result.human_takeover,
+        }));
     }
 }
 

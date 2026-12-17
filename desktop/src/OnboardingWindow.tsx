@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { BrandMark } from "./BrandMark";
 import {
   CheckCircle2,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   Download,
   KeyRound,
   Mic,
+  Monitor,
   RefreshCw,
   Rocket,
   ShieldCheck,
@@ -17,16 +19,15 @@ import {
 import {
   PROVIDER_SECRET_KEY,
   useOpenfallStore,
-  type PerceptionScope,
 } from "./useOpenfallStore";
 
 const STEPS = [
-  "1. Privacy",
-  "2. Provider",
-  "3. Decide",
-  "4. Voice & ONNX",
-  "5. Safety Modes",
-  "6. Permissions",
+  "Privacy",
+  "AI provider",
+  "Decision strategy",
+  "Voice",
+  "Safety & modes",
+  "Permissions",
 ];
 
 const PROVIDER_DEFAULTS: Record<string, string> = {
@@ -133,23 +134,23 @@ export const OnboardingWindow: React.FC = () => {
   };
 
   const handleFinish = async () => {
-    await completeOnboarding();
-    setStatusMsg("Setup complete! Openfall HUD is ready.");
+    try {
+      await completeOnboarding();
+      setStatusMsg("Setup complete. Openfall is ready.");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Could not complete setup.");
+    }
   };
 
   return (
-    <div className="panel-shell">
-      <div className="panel-header">
-        <div>
-          <h1 className="panel-title">Openfall Setup Wizard</h1>
-          <p className="panel-subtitle">
-            Step {step + 1} of 6 — Configure privacy boundaries, models, voice,
-            and safety guardrails.
-          </p>
+    <div className="panel-shell onboarding-shell">
+      <aside className="panel-sidebar onboarding-sidebar">
+        <BrandMark size={36} />
+        <div className="setup-intro">
+          <h1>Make it yours.</h1>
+          <p>Set up your desktop assistant in six quick steps.</p>
         </div>
-      </div>
-
-      <div className="stepper" role="tablist" aria-label="Onboarding steps">
+        <nav className="stepper" aria-label="Onboarding steps">
         {STEPS.map((label, idx) => (
           <button
             key={label}
@@ -157,57 +158,57 @@ export const OnboardingWindow: React.FC = () => {
             className={`step-pill ${
               idx === step ? "current" : idx < step ? "done" : ""
             }`}
+            aria-current={idx === step ? "step" : undefined}
             onClick={() => setStep(idx)}
           >
-            {label}
+            <span className="step-number">{idx < step ? <CheckCircle2 size={15} /> : idx + 1}</span>
+            <span>{label}</span>
           </button>
         ))}
-      </div>
+        </nav>
+        <div className="setup-progress">
+          <div><span>Step {step + 1} of {STEPS.length}</span><span>{Math.round((step + 1) / STEPS.length * 100)}%</span></div>
+          <div className="setup-progress-track"><span style={{ width: `${(step + 1) / STEPS.length * 100}%` }} /></div>
+        </div>
+      </aside>
+      <main className="panel-content onboarding-content">
+        <header className="panel-header">
+          <span className="section-kicker">SETUP</span>
+          <h2 className="panel-title">{STEPS[step]}</h2>
+        </header>
 
       {step === 0 && (
         <div className="card">
           <h2 className="card-title">
-            <ShieldCheck size={17} color="#34d399" />
-            1. Privacy &amp; Local Boundaries
+            <ShieldCheck size={17} />
+            Choose what Openfall can see
           </h2>
           <p className="panel-subtitle">
-            Openfall communicates strictly over loopback{" "}
-            <code>127.0.0.1</code> with an ephemeral session token. No telemetry
-            or cloud analytics are collected. Password fields (
-            <code>UIA_IsPasswordPropertyId</code> /{" "}
-            <code>AXSecureTextField</code>) are always masked and excluded from
-            AI inputs and overlay badges.
+            Openfall's desktop and local Brain communicate securely on your device. No analytics are collected, and password fields are excluded. Your configured AI provider receives the inputs needed to perform requests.
           </p>
-          <div className="field-group">
-            <label className="field-label" htmlFor="onb-scope">
-              Default Perception Scope
+          <fieldset className="privacy-choices">
+            <legend className="field-label">Default screen access</legend>
+            <label className="privacy-choice">
+              <Monitor size={21} />
+              <span><strong>Entire screen</strong><small>Openfall can use the visible desktop to understand your request.</small></span>
+              <input type="radio" name="screen-scope" checked={perceptionScope === "fullscreen_pixels"}
+                onChange={() => void setConfig({ perceptionScope: "fullscreen_pixels" })} />
             </label>
-            <select
-              id="onb-scope"
-              className="select"
-              value={perceptionScope}
-              onChange={(e) =>
-                void setConfig({
-                  perceptionScope: e.target.value as PerceptionScope,
-                })
-              }
-            >
-              <option value="fullscreen_pixels">
-                Fullscreen Pixels (change-gated JPEG &le; 1920px, no UI tree)
-              </option>
-              <option value="private_app">
-                Private App (bound fail-closed to active PID + #N UI tags)
-              </option>
-            </select>
-          </div>
+            <label className="privacy-choice">
+              <ShieldCheck size={21} />
+              <span><strong>Private app only</strong><small>Openfall sees only the selected app. Other windows are masked.</small></span>
+              <input type="radio" name="screen-scope" checked={perceptionScope === "private_app"}
+                onChange={() => void setConfig({ perceptionScope: "private_app" })} />
+            </label>
+          </fieldset>
         </div>
       )}
 
       {step === 1 && (
         <div className="card">
           <h2 className="card-title">
-            <KeyRound size={17} color="#38bdf8" />
-            2. Provider &amp; OS Keyring Secret Setup
+            <KeyRound size={17} />
+            Connect your AI provider
           </h2>
           <p className="panel-subtitle">
             API keys are stored exclusively in Windows Credential Manager or
@@ -333,8 +334,8 @@ export const OnboardingWindow: React.FC = () => {
       {step === 2 && (
         <div className="card">
           <h2 className="card-title">
-            <Cpu size={17} color="#818cf8" />
-            3. Fast Decision Model
+            <Cpu size={17} />
+            Choose how Openfall plans
           </h2>
           <p className="panel-subtitle">
             Decides whether a request runs as a fast ~1 ms local command,
@@ -399,8 +400,8 @@ export const OnboardingWindow: React.FC = () => {
       {step === 3 && (
         <div className="card">
           <h2 className="card-title">
-            <Mic size={17} color="#38bdf8" />
-            4. Voice / STT &amp; Optional Local ONNX
+            <Mic size={17} />
+            Set up voice input
           </h2>
           <div className="field-grid">
             <div className="field-group">
@@ -449,8 +450,8 @@ export const OnboardingWindow: React.FC = () => {
             {onnxModelsInfo.map((m) => (
               <div key={m.key} className="toggle-row">
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{m.key}</div>
-                  <div style={{ fontSize: 11, color: "#94a3b8" }}>
+                  <div style={{ fontSize: 13, fontWeight: 500 }}>{m.key}</div>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
                     {m.repo_id}
                   </div>
                 </div>
@@ -484,8 +485,8 @@ export const OnboardingWindow: React.FC = () => {
       {step === 4 && (
         <div className="card">
           <h2 className="card-title">
-            <Sliders size={17} color="#fbbf24" />
-            5. Modes &amp; Safety Confirmation Walkthrough
+            <Sliders size={17} />
+            Stay in control
           </h2>
           <div style={{ display: "grid", gap: 8, fontSize: 12.5 }}>
             <div>
@@ -516,10 +517,10 @@ export const OnboardingWindow: React.FC = () => {
 
           <div className="toggle-row">
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>
                 Explicitly Opt In to Drive Mode
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                 Off by default. You can toggle this anytime in Settings.
               </div>
             </div>
@@ -548,8 +549,8 @@ export const OnboardingWindow: React.FC = () => {
             }}
           >
             <h2 className="card-title">
-              <Rocket size={17} color="#34d399" />
-              6. OS Permissions Check &amp; Launch
+              <Rocket size={17} />
+              Allow desktop access
             </h2>
             <button
               type="button"
@@ -607,27 +608,12 @@ export const OnboardingWindow: React.FC = () => {
       )}
 
       {statusMsg && (
-        <div
-          style={{
-            fontSize: 12.5,
-            color: "#bae6fd",
-            background: "rgba(14, 116, 144, 0.22)",
-            border: "1px solid rgba(56, 189, 248, 0.35)",
-            borderRadius: 9,
-            padding: "8px 12px",
-          }}
-        >
+        <div className="panel-notice" role="status">
           {statusMsg}
         </div>
       )}
 
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          marginTop: "auto",
-        }}
-      >
+      <div className="onboarding-actions">
         <button
           type="button"
           className="btn"
@@ -658,6 +644,7 @@ export const OnboardingWindow: React.FC = () => {
           </button>
         )}
       </div>
+      </main>
     </div>
   );
 };
