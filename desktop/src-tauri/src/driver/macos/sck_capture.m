@@ -133,8 +133,18 @@ int openfall_sck_capture_display(
                 return -20;
             }
             SCDisplay *display = content.displays.firstObject;
+            for (SCDisplay *candidate in content.displays) {
+                if (candidate.displayID == CGMainDisplayID()) { display = candidate; break; }
+            }
+            NSMutableArray<SCWindow *> *assistantWindows = [NSMutableArray array];
+            pid_t ownPid = NSProcessInfo.processInfo.processIdentifier;
+            for (SCWindow *window in content.windows) {
+                if (window.owningApplication.processID == ownPid) {
+                    [assistantWindows addObject:window];
+                }
+            }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                              excludingWindows:@[]];
+                                                              excludingWindows:assistantWindows];
             return capture_with_filter(
                 filter,
                 (size_t)display.width,

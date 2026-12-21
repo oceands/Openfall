@@ -95,7 +95,7 @@ export const OverlayWindow: React.FC = () => {
         </div>
       ))}
 
-      <AiCursor cursor={cursor} feedback={feedback} showIdle={ready} />
+      <AiCursor cursor={cursor} feedback={feedback} showIdle={false} />
 
       {confirmRequest && <ConfirmPill request={confirmRequest} />}
     </div>

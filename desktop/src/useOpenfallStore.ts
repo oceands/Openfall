@@ -206,7 +206,7 @@ export interface AppNote {
 
 export interface PrivateTarget {
   pid: number;
-  start_time_ns: number;
+  start_time_ns: string | number;
   app_name: string;
 }
 
@@ -214,9 +214,42 @@ export interface LocalModelsDiscovery {
   ollama: string[];
   lmstudio: string[];
 }
+export interface LocalSetupInfo { memory_bytes: number; free_bytes: number; runtime_ready: boolean }
+export interface LocalModelProgress { status: string; completed: number; total: number }
+export interface ConnectionDraft { provider: string; model?: string; endpoint?: string; apiKey?: string }
+
+export type AskBefore = "recommended" | "every_action" | "minimum";
+export interface DesktopPreferences {
+  voice_enabled: boolean;
+  listen_on_open: boolean;
+  speech_language: string;
+  ask_before: AskBefore;
+  shortcut: string;
+  instructions: string;
+  auto_updates: boolean;
+}
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  message: string;
+}
+export const DEFAULT_PREFERENCES: DesktopPreferences = {
+  voice_enabled: true, listen_on_open: false, speech_language: "auto", ask_before: "recommended", shortcut: "control+Space", instructions: "", auto_updates: true,
+};
+export const shortcutLabel = (shortcut: string) => shortcut.split("+").map((part) => {
+  const labels: Record<string, string> = { control: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", super: "Cmd/Win", meta: "Cmd/Win", space: "Space" };
+  return labels[part.toLowerCase()] ?? part.replace(/^Key/i, "").replace(/^Digit/i, "").toUpperCase();
+}).join(" + ");
 
 export interface AppStateSnapshot {
+  preferences: DesktopPreferences;
+  app_version: string;
+  available_update?: UpdateInfo | null;
   connected: boolean;
+  native_engine?: boolean;
+  custom_endpoint?: string | null;
   session_id?: string;
   mode: ExecutionMode;
   drive_opt_in: boolean;
@@ -248,6 +281,7 @@ export interface AppStateSnapshot {
 
 export interface SetConfigArgs {
   provider?: string;
+  customEndpoint?: string;
   model?: string;
   decideModel?: string;
   sttBackend?: string;
@@ -264,6 +298,7 @@ export const SECRET_KEY_NAMES = [
   "OPENROUTER_API_KEY",
   "ELEVENLABS_API_KEY",
   "DEEPGRAM_API_KEY",
+  "OPENFALL_CUSTOM_API_KEY",
 ] as const;
 
 export const PROVIDER_SECRET_KEY: Record<string, string> = {
@@ -271,6 +306,7 @@ export const PROVIDER_SECRET_KEY: Record<string, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   gemini: "GEMINI_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
+  custom: "OPENFALL_CUSTOM_API_KEY",
 };
 
 export const DEFAULT_ONNX_MODELS: OnnxModelInfo[] = [
@@ -301,18 +337,21 @@ export const DEFAULT_ONNX_MODELS: OnnxModelInfo[] = [
 ];
 
 const INITIAL_SNAPSHOT: AppStateSnapshot = {
+  preferences: DEFAULT_PREFERENCES,
+  app_version: "0.1.0",
   connected: false,
+  native_engine: true,
   mode: "background",
   drive_opt_in: false,
-  provider: "openai",
-  model: "gpt-4o-mini",
+  provider: "demo",
+  model: "scripted",
   decide_model: "local",
-  stt_backend: "auto",
+  stt_backend: "local_whisper",
   tts_enabled: false,
   perception_scope: "fullscreen_pixels",
   live_mode: false,
   onboarding_completed: false,
-  privacy_label: "Screen -> openai",
+  privacy_label: "Screen -> demo",
   status_state: "idle",
   is_elevated_admin_warning: false,
   cursor: { state: "idle", x: 0, y: 0 },
@@ -347,6 +386,8 @@ async function safeInvoke<T>(
 }
 
 export interface OpenfallStoreState extends AppStateSnapshot {
+  shortcutTested: boolean;
+  settingsRequest: number;
   activityTaskId: string | null;
   activityTitle: string;
   activity: ActionActivity[];
@@ -384,6 +425,7 @@ export interface OpenfallStoreState extends AppStateSnapshot {
 
   setMode: (mode: ExecutionMode, driveOptIn?: boolean) => Promise<void>;
   sendUserText: (text: string, taskId?: string) => Promise<void>;
+  resumeTask: () => Promise<void>;
   setVoiceState: (state: VoiceState) => Promise<void>;
   sendAudioChunk: (pcmB64: string, rms: number, seq: number) => Promise<void>;
   respondConfirm: (
@@ -393,6 +435,16 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   ) => Promise<void>;
   triggerStop: (reason: StopReason, emergency: boolean) => Promise<void>;
   setConfig: (config: SetConfigArgs) => Promise<void>;
+  setPreferences: (patch: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
+  testSpeech: (pcmBase64: string, language: string) => Promise<string>;
+  checkUpdates: () => Promise<UpdateInfo>;
+  openUpdateRelease: () => Promise<void>;
+  setSystemAppearance: (dark:boolean)=>Promise<void>;
+  testConnection: (draft?: ConnectionDraft) => Promise<string[]>;
+  connectAccount: (provider: string) => Promise<void>;
+  localSetupInfo: () => Promise<LocalSetupInfo>;
+  downloadLocalModel: (model: string) => Promise<void>;
+  localModelProgress: LocalModelProgress | null;
   saveSecret: (keyName: string, value: string) => Promise<string[]>;
   deleteSecret: (keyName: string) => Promise<string[]>;
   listSecrets: () => Promise<string[]>;
@@ -418,6 +470,8 @@ export interface OpenfallStoreState extends AppStateSnapshot {
 
 export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   ...INITIAL_SNAPSHOT,
+  shortcutTested: false,
+  settingsRequest: 0,
   activityTaskId: null,
   activityTitle: "",
   activity: [],
@@ -438,6 +492,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   routines: [],
   routineProposals: [],
   localModels: { ollama: [], lmstudio: [] },
+  localModelProgress: null,
   runningApps: [],
   permissions: null,
   initialized: false,
@@ -462,6 +517,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
         ptt_active: snap.ptt_active ?? prev.ptt_active,
         pttActive:
           snap.ptt_active !== undefined ? snap.ptt_active : prev.pttActive,
+        ...(snap.ptt_active && !prev.pttActive ? { partialTranscript: "", transcriptFinal: false, audioLevel: 0, vadActive: false } : {}),
         active_confirm_id: snap.active_confirm_id ?? null,
         bound_target: snap.bound_target ?? null,
         confirmRequest: nextConfirm,
@@ -475,7 +531,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
     set((s) => ({
       voice_input_mode: s.voice_input_mode === "voice" ? "text" : "voice",
     })),
-  setPttActive: (pttActive) => set({ pttActive }),
+  setPttActive: (pttActive) => set(prev=>({pttActive, ...(pttActive && !prev.pttActive ? {partialTranscript:"",transcriptFinal:false,audioLevel:0,vadActive:false}: {})})),
   setAudioLevelLocal: (audioLevel, vadActive) =>
     set((s) => ({
       audioLevel,
@@ -489,6 +545,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   hydrateState: async () => {
     const snap = await safeInvoke<AppStateSnapshot>("get_state", undefined, () => ({
       ...INITIAL_SNAPSHOT,
+      connected: true,
       configured_secrets: get().configured_secrets,
       mode: get().mode,
       drive_opt_in: get().drive_opt_in,
@@ -508,11 +565,11 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   },
 
   setMode: async (mode, driveOptIn) => {
+    await safeInvoke<void>("set_mode", { mode, driveOptIn }, () => undefined);
     set((s) => ({
       mode,
       drive_opt_in: driveOptIn ?? s.drive_opt_in,
     }));
-    await safeInvoke<void>("set_mode", { mode, driveOptIn }, () => undefined);
   },
 
   sendUserText: async (text, taskId) => {
@@ -527,6 +584,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
       });
     });
   },
+
+  resumeTask: async () => safeInvoke<void>("resume_task", undefined, () => undefined),
 
   setVoiceState: async (state) => {
     await safeInvoke<void>("set_voice_state", { state }, () => undefined);
@@ -571,8 +630,10 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   },
 
   setConfig: async (config) => {
+    await safeInvoke<void>("set_config", { ...config }, () => undefined);
     set((s) => ({
       provider: config.provider ?? s.provider,
+      custom_endpoint: config.customEndpoint ?? s.custom_endpoint,
       model: config.model ?? s.model,
       decide_model: config.decideModel ?? s.decide_model,
       stt_backend: config.sttBackend ?? s.stt_backend,
@@ -586,11 +647,35 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
           : "Screen"
       } -> ${config.provider ?? s.provider}`,
     }));
-    await safeInvoke<void>(
-      "set_config",
-      { ...config },
-      () => undefined
-    );
+  },
+  setPreferences: async (patch) => {
+    const preferences = await safeInvoke<DesktopPreferences>("set_preferences", { patch }, () => {
+      const combined = { ...get().preferences, ...patch };
+      if (!combined.voice_enabled) combined.listen_on_open = false;
+      return combined;
+    });
+    set({ preferences });
+    return preferences;
+  },
+  testSpeech: async (pcmBase64, language) => safeInvoke<string>("test_speech", { pcmBase64, language }, () => {
+    throw new Error("Local speech testing is available in the desktop app.");
+  }),
+  checkUpdates: async () => safeInvoke<UpdateInfo>("check_updates", undefined, () => ({
+    current_version: get().app_version, latest_version: null, update_available: false, release_url: "https://github.com/oceands/Openfall/releases/latest", message: "Open the desktop app to check for releases.",
+  })),
+  openUpdateRelease: async () => safeInvoke<void>("open_update_release",undefined,()=>{window.open("https://github.com/oceands/Openfall/releases/latest","_blank","noopener,noreferrer");}),
+  setSystemAppearance: async (dark) => safeInvoke<void>("set_system_appearance",{dark},()=>undefined),
+  testConnection: async (draft) => safeInvoke<string[]>("test_connection", { provider: draft?.provider, model: draft?.model, endpoint: draft?.endpoint, apiKey: draft?.apiKey }, () => {
+    if ((draft?.provider ?? get().provider) === "demo") return ["scripted"];
+    throw new Error("Connection testing is available in the desktop app.");
+  }),
+  connectAccount: async (provider) => safeInvoke<void>("connect_account", { provider }, () => {
+    throw new Error("Account sign-in is available in the desktop app.");
+  }),
+  localSetupInfo: async () => safeInvoke<LocalSetupInfo>("local_setup_info", undefined, () => ({ memory_bytes: 0, free_bytes: 0, runtime_ready: false })),
+  downloadLocalModel: async (model) => {
+    set({ localModelProgress: null });
+    await safeInvoke<void>("download_local_model", { model }, () => { throw new Error("Model downloads are available in the desktop app."); });
   },
 
   saveSecret: async (keyName, value) => {
@@ -850,6 +935,14 @@ export async function initOpenfallEvents(): Promise<() => void> {
 
   const unlisteners: UnlistenFn[] = [];
 
+  unlisteners.push(await listen<boolean>("openfall://shortcut_test", () => {
+    useOpenfallStore.setState({ shortcutTested: true });
+  }));
+
+  unlisteners.push(await listen<boolean>("openfall://open_settings", () => {
+    useOpenfallStore.setState((state) => ({ settingsRequest: state.settingsRequest + 1 }));
+  }));
+
   unlisteners.push(
     await listen<AppStateSnapshot>("openfall://state_sync", (event) => {
       useOpenfallStore.getState().applySnapshot(event.payload);
@@ -975,6 +1068,10 @@ export async function initOpenfallEvents(): Promise<() => void> {
       useOpenfallStore.setState({ lastError: event.payload });
     })
   );
+
+  unlisteners.push(await listen<LocalModelProgress>("openfall://local_model_progress", (event) => {
+    useOpenfallStore.setState({ localModelProgress: event.payload });
+  }));
 
   unlisteners.push(
     await listen<{ text: string; interrupt?: boolean }>(

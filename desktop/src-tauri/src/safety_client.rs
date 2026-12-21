@@ -443,6 +443,16 @@ impl SafetyClient {
         expired
     }
 
+    pub fn is_confirmation_approved(&self, id: &str) -> bool {
+        self.approved_confirm_ids.contains(id)
+    }
+    pub fn is_confirmation_pending(&self, id: &str) -> bool {
+        self.pending_confirms.contains_key(id)
+    }
+    pub fn discard_confirmation(&mut self, id: &str) {
+        self.pending_confirms.remove(id);
+        self.approved_confirm_ids.remove(id);
+    }
     pub fn pending_count(&self) -> usize {
         self.pending_confirms.len()
     }

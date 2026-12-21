@@ -115,13 +115,16 @@ class AnthropicProvider(LlmProvider):
             if buffer.strip():
                 yield buffer.strip()
 
-        if self._external_client is not None:
-            async for line in _stream_with_client(self._external_client):
-                yield line
-        else:
-            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-                async for line in _stream_with_client(client):
+        try:
+            if self._external_client is not None:
+                async for line in _stream_with_client(self._external_client):
                     yield line
+            else:
+                async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+                    async for line in _stream_with_client(client):
+                        yield line
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"anthropic network error: {exc}") from exc
 
     async def complete_json(
         self,
@@ -152,7 +155,10 @@ class AnthropicProvider(LlmProvider):
             text_parts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
             return extract_json_object("\n".join(text_parts))
 
-        if self._external_client is not None:
-            return await _post(self._external_client)
-        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-            return await _post(client)
+        try:
+            if self._external_client is not None:
+                return await _post(self._external_client)
+            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+                return await _post(client)
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"anthropic network error: {exc}") from exc

@@ -17,8 +17,33 @@ pub const OPENFALL_INPUT_TAG: u64 = 0x4F50_464C;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateTarget {
     pub pid: u32,
+    #[serde(serialize_with = "serialize_process_time", deserialize_with = "deserialize_process_time")]
     pub start_time_ns: u64,
     pub app_name: String,
+}
+
+// JavaScript numbers cannot represent nanosecond process identities exactly.
+fn serialize_process_time<S: serde::Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn deserialize_process_time<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ProcessTime { Text(String), Number(u64) }
+    match ProcessTime::deserialize(deserializer)? {
+        ProcessTime::Text(value) => value.parse().map_err(serde::de::Error::custom),
+        ProcessTime::Number(value) => Ok(value),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn process_target_identity_round_trips_without_js_precision_loss() {
+    let target = PrivateTarget { pid: 1, start_time_ns: 1_797_855_021_123_456_700, app_name: "Test".into() };
+    let json = serde_json::to_value(&target).unwrap();
+    assert_eq!(json["start_time_ns"], "1797855021123456700");
+    assert_eq!(serde_json::from_value::<PrivateTarget>(json).unwrap(), target);
 }
 
 #[derive(Debug, Clone)]
@@ -65,11 +90,18 @@ impl std::fmt::Display for DriverError {
 impl std::error::Error for DriverError {}
 
 pub trait OsDriver: Send + Sync {
+    fn reset_capture(&self) {}
+    fn reset_background_target(&self) {}
+
     fn capture_perception(
         &self,
         scope: PerceptionScope,
         target: Option<&PrivateTarget>,
     ) -> Result<PerceptionSnapshot, DriverError>;
+
+    fn capture_background_perception(&self, scope: PerceptionScope, target: &PrivateTarget) -> Result<PerceptionSnapshot, DriverError> {
+        self.capture_perception(scope, Some(target))
+    }
 
     fn execute_action(
         &self,
@@ -86,6 +118,21 @@ pub trait OsDriver: Send + Sync {
 
     fn list_running_apps(&self) -> Result<Vec<PrivateTarget>, DriverError> {
         Ok(Vec::new())
+    }
+}
+
+pub fn app_identity_matches(requested: &str, actual:&str)->bool {
+    let normalize=|value:&str|value.trim_end_matches(".exe").chars().filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let actual=normalize(actual);
+    let asked=normalize(requested);
+    if asked==actual {return true;}
+    match asked.as_str(){
+        "googlechrome"|"chrome" => matches!(actual.as_str(),"chrome"|"googlechrome"),
+        "microsoftedge"|"edge" => matches!(actual.as_str(),"msedge"|"microsoftedge"),
+        "calculator"|"calc" => matches!(actual.as_str(),"calculator"|"calculatorapp"|"calc"),
+        "fileexplorer"|"explorer"|"finder" => matches!(actual.as_str(),"explorer"|"finder"),
+        "settings"|"systemsettings"|"windowssettings" => matches!(actual.as_str(),"systemsettings"|"settings"),
+        _=>false,
     }
 }
 

@@ -276,7 +276,7 @@ fn probe_cross_layer_ipc_command_and_event_parity() {
     let registered_cmds = extract_generate_handler_names(&lib_rs);
     let ts_invokes = extract_ts_safe_invokes(&store_ts);
 
-    assert_eq!(rust_cmds.len(), 29, "expected 29 #[tauri::command] handlers");
+    assert_eq!(rust_cmds.len(), 39, "expected 39 #[tauri::command] handlers");
     for cmd_name in rust_cmds.keys() {
         assert!(
             registered_cmds.contains(cmd_name),
@@ -308,6 +308,7 @@ fn probe_cross_layer_ipc_command_and_event_parity() {
         "GuideCanvas.tsx",
         "AiCursor.tsx",
         "VoiceWaveform.tsx",
+        "ConnectionPanel.tsx",
     ] {
         let content = std::fs::read_to_string(dir.join("../src").join(tsx)).unwrap();
         assert!(
@@ -319,8 +320,9 @@ fn probe_cross_layer_ipc_command_and_event_parity() {
     // Verify all openfall://* events match between Rust emitters and TS listeners
     let mut rust_events = extract_openfall_events(&lib_rs);
     rust_events.extend(extract_openfall_events(&ws_rs));
+    rust_events.extend(extract_openfall_events(&std::fs::read_to_string(dir.join("src/agent.rs")).expect("read agent.rs")));
     let ts_events = extract_openfall_events(&store_ts);
-    assert_eq!(rust_events.len(), 13, "expected 13 openfall://* events");
+    assert_eq!(rust_events.len(), 16, "expected 16 openfall://* events");
     assert_eq!(
         rust_events, ts_events,
         "Rust emitted events and TS listened events must match identically"

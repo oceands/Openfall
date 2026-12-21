@@ -28,11 +28,11 @@ export const CursorGlyph: React.FC<{ state: CursorVisualState }> = ({ state }) =
     {state === "thinking" && <circle className="cursor-orbit" cx="3" cy="3" r="9" stroke="currentColor" fill="none" strokeWidth="1.3" strokeDasharray="21 36" strokeLinecap="round" />}
     {state === "guiding" && <path d="M-2 5V-2H5M9-2h7v7M-2 9v7h7" className="cursor-target" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />}
     <g className="cursor-body">
-      <path d="M3 3 28 14 17 17 11 28Z" className="cursor-outline" fill="currentColor" stroke="#000F12" strokeWidth="1.15" strokeLinejoin="round" />
+      <path d="M3 3 28 14 17 17 11 28Z" className="cursor-outline" fill="currentColor" stroke="#171412" strokeWidth="1.15" strokeLinejoin="round" />
       <path d="M5.5 6 23 13.7 14 15 10.8 22Z" fill="#fff" opacity=".22" />
-      {state === "done" && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#000F12" stroke="currentColor" strokeWidth="1"/><path d="m20.7 24 2.2 2.2 4.3-4.8" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></g>}
-      {(state === "paused_human" || state === "waiting_confirm") && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#000F12" stroke="currentColor" strokeWidth="1"/><path d="M22 21v6m4-6v6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></g>}
-      {state === "error" && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#000F12" stroke="currentColor" strokeWidth="1"/><path d="M24 20.5v4m0 2.5v.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></g>}
+      {state === "done" && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#171412" stroke="currentColor" strokeWidth="1"/><path d="m20.7 24 2.2 2.2 4.3-4.8" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></g>}
+      {(state === "paused_human" || state === "waiting_confirm") && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#171412" stroke="currentColor" strokeWidth="1"/><path d="M22 21v6m4-6v6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></g>}
+      {state === "error" && <g className="cursor-symbol"><circle cx="24" cy="24" r="7" fill="#171412" stroke="currentColor" strokeWidth="1"/><path d="M24 20.5v4m0 2.5v.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></g>}
     </g>
   </svg>
 );

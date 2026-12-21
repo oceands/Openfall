@@ -171,3 +171,16 @@ async def test_openai_and_gemini_cloud_stt_and_auto_selection() -> None:
         "generativelanguage.googleapis.com",
         "127.0.0.1",
     ]
+
+    # Actionable errors when no cloud STT keys and whisper.cpp is unreachable
+    def fail_connect(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_connect)) as fail_client:
+        auto_missing = BatchSttEngine(backend="auto", http_client=fail_client)
+        with pytest.raises(RuntimeError, match="Anthropic has no voice STT API"):
+            await auto_missing.transcribe(_tone_frame())
+
+        cloud_missing = BatchSttEngine(backend="cloud", http_client=fail_client)
+        with pytest.raises(RuntimeError, match="neither OPENAI_API_KEY nor GEMINI_API_KEY"):
+            await cloud_missing.transcribe(_tone_frame())

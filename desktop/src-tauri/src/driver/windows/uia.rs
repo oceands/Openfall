@@ -67,7 +67,7 @@ mod imp {
         UIA_WindowControlTypeId,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        ChildWindowFromPointEx, GetWindowRect, PostMessageW, CWP_SKIPINVISIBLE, WM_CHAR,
+        ChildWindowFromPointEx, GetGUIThreadInfo, GetWindowThreadProcessId, GetWindowRect, GUITHREADINFO, PostMessageW, CWP_SKIPINVISIBLE, WM_CHAR,
         WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
         WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
@@ -331,13 +331,22 @@ mod imp {
         }
 
         unsafe {
-            let elem = uia
-                .GetFocusedElement()
-                .map_err(|e| DriverError::ActionFailed(format!("GetFocusedElement: {e}")))?;
+            let mut target_pid = 0;
+            let thread = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+            let elem = collect_elements_with_uia(uia,hwnd,safe_scale)?.into_iter().find(|(item,_)|item.focused).map(|(_,element)|element);
+            let elem = if let Some(focused) = elem { focused } else {
+                let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                GetGUIThreadInfo(thread, &mut info).map_err(|_| DriverError::ActionFailed("No focused target control. Select a control in the application first.".into()))?;
+                if info.hwndFocus.0.is_null() { return Err(DriverError::ActionFailed("No focused target control.".into())); }
+                if info.hwndFocus!=hwnd && !windows::Win32::UI::WindowsAndMessaging::IsChild(hwnd,info.hwndFocus).as_bool(){return Err(DriverError::ActionFailed("The focused control belongs to another window. Choose a named control.".into()));}
+                let focused = uia.ElementFromHandle(info.hwndFocus).map_err(|_| DriverError::ActionFailed("Target focus is unavailable.".into()))?;
+                if focused.CurrentProcessId().ok() != Some(target_pid as i32) { return Err(DriverError::ActionFailed("Target focus changed.".into())); }
+                focused
+            };
             let is_pw = elem
                 .CurrentIsPassword()
                 .map(|b| b.as_bool())
-                .unwrap_or(false);
+                .unwrap_or(true);
             if is_pw {
                 return Err(DriverError::PasswordFieldBlocked);
             }
@@ -465,8 +474,8 @@ mod imp {
             }
             Err(err) => {
                 // Allow raw coordinate / Key / Scroll fallbacks via PostMessageW when non-password.
-                if (cmd.x.is_some() && cmd.y.is_some())
-                    || matches!(cmd.kind, CommandKind::Key | CommandKind::Scroll | CommandKind::Type)
+                if (cmd.x.is_some() && cmd.y.is_some() && cmd.target_tag.is_none())
+                    || matches!(cmd.kind, CommandKind::Scroll)
                 {
                     None
                 } else {
@@ -534,7 +543,6 @@ mod imp {
                                 });
                             }
                         }
-                        let _ = el.SetFocus();
                     }
 
                     post_click_sequence(
@@ -575,7 +583,6 @@ mod imp {
                                 human_takeover: false,
                             });
                         }
-                        let _ = el.SetFocus();
                     }
                     post_wm_char_text(post_hwnd, text)?;
                     Ok(ActionOutcome {
@@ -603,16 +610,7 @@ mod imp {
                     })
                 }
                 CommandKind::Focus => {
-                    let el = elem.ok_or_else(|| {
-                        DriverError::ActionFailed("no UIA element to focus".into())
-                    })?;
-                    el.SetFocus()
-                        .map_err(|e| DriverError::ActionFailed(format!("SetFocus: {e}")))?;
-                    Ok(ActionOutcome {
-                        executed: true,
-                        message: "focused element via UIA SetFocus".to_string(),
-                        human_takeover: false,
-                    })
+                    Err(DriverError::UnsupportedMode("A focus change may interrupt your work. Use a named field or Drive mode.".into()))
                 }
                 CommandKind::Scroll => {
                     let dy = cmd.delta_y.unwrap_or(1);

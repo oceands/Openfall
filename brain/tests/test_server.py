@@ -323,6 +323,14 @@ async def test_session_handle_text_stt_backend_wiring_and_live_callbacks(monkeyp
     assert session.streaming_stt.stt_engine == "streaming"
     assert session.streaming_stt._recognizer is not None
 
+    await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "local_onnx"}))
+    assert session.streaming_stt.stt_engine == "local_onnx"
+    assert session.streaming_stt._recognizer is not None
+
+    await session.handle_envelope(make_envelope("session.set_config", {"stt_backend": "cloud"}))
+    assert session.streaming_stt.stt_engine == "cloud"
+    assert session.streaming_stt._recognizer is not None
+
     # Live client receives mode, context, on_confirm_request, and on_tool_execute
     captured_kwargs: dict[str, Any] = {}
 

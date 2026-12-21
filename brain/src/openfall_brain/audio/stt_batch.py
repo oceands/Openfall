@@ -225,12 +225,35 @@ class BatchSttEngine:
             if self.gemini_client is None:
                 raise RuntimeError("Gemini STT selected but GEMINI_API_KEY is not configured")
             return await self.gemini_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        if mode == "cloud":
+            if self.openai_client is not None:
+                return await self.openai_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+            if self.gemini_client is not None:
+                return await self.gemini_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+            raise RuntimeError(
+                "Cloud STT selected, but neither OPENAI_API_KEY nor GEMINI_API_KEY is configured "
+                "(Anthropic does not provide a Speech-to-Text API)."
+            )
         if mode in {"whisper_cpp", "whisper.cpp"}:
-            return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+            try:
+                return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+            except httpx.ConnectError as exc:
+                raise RuntimeError(
+                    f"whisper.cpp server is not reachable at {self.whisper_client.url}. "
+                    "Start whisper.cpp or switch STT Backend in Settings -> Voice."
+                ) from exc
 
         # Auto / batch / streaming: prefer configured cloud STT, else loopback whisper.cpp
         if self.openai_client is not None:
             return await self.openai_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
         if self.gemini_client is not None:
             return await self.gemini_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
-        return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        try:
+            return await self.whisper_client.transcribe_pcm(pcm16_bytes, sample_rate=sample_rate)
+        except httpx.ConnectError as exc:
+            raise RuntimeError(
+                "No Speech-to-Text backend available: Anthropic has no voice STT API, "
+                "no OpenAI/Gemini key is set, no offline ONNX STT model is installed, and "
+                "whisper.cpp is not running on 127.0.0.1:8080. Install an ONNX model in "
+                "Settings -> Voice, add an OpenAI/Gemini key, or use Text mode (Ctrl+D)."
+            ) from exc

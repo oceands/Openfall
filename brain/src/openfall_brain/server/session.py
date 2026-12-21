@@ -214,7 +214,7 @@ class BrainSession:
         backend = raw_backend.lower()
 
         onnx_models = {"parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"}
-        if backend == "onnx" or backend.startswith("onnx:") or backend in onnx_models:
+        if backend in {"onnx", "local_onnx"} or backend.startswith("onnx:") or backend in onnx_models:
             model_key: str | None = None
             if backend.startswith("onnx:"):
                 model_key = raw_backend.split(":", 1)[1].strip() or None
@@ -234,7 +234,7 @@ class BrainSession:
             return _onnx_recognize
 
         if (
-            backend in {"streaming", "auto", "batch", "whisper_cpp", "whisper.cpp", "openai", "gemini"}
+            backend in {"streaming", "auto", "batch", "cloud", "whisper_cpp", "whisper.cpp", "openai", "gemini"}
             or backend.startswith("openai:")
             or backend.startswith("gemini:")
         ):
@@ -267,6 +267,20 @@ class BrainSession:
                         except Exception:
                             return ""
                     return ""
+                if (
+                    backend in {"auto", "batch", "streaming"}
+                    and not batch_engine.has_cloud_backend()
+                ):
+                    try:
+                        from openfall_brain.audio.local_onnx import LocalOnnxStt
+
+                        stt = LocalOnnxStt()
+                        if any(m.installed for m in stt.list_models()):
+                            return await asyncio.to_thread(
+                                stt.transcribe_pcm, pcm_bytes, sample_rate=sample_rate
+                            )
+                    except Exception:
+                        pass
                 return await batch_engine.transcribe(pcm_bytes, sample_rate=sample_rate)
 
             return _stt_recognize
@@ -1074,7 +1088,7 @@ class BrainSession:
         # Give the client a brief window to stream a fresh post-action perception frame.
         if self._emit_cb is not None:
             try:
-                await asyncio.wait_for(self._perception_event.wait(), timeout=0.3)
+                await asyncio.wait_for(self._perception_event.wait(), timeout=0.8)
             except asyncio.TimeoutError:
                 pass
         return results

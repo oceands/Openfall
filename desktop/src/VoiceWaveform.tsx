@@ -36,9 +36,9 @@ export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
           ? Math.max(4, Math.round(4 + clampedLevel * 16 * weight))
           : Math.max(3, Math.round(3 + clampedLevel * 10 * weight));
         const color = vadActive
-          ? "#639100"
+          ? "#f47b45"
           : active
-          ? "#82b600"
+          ? "#da703b"
           : "rgba(30, 41, 59, 0.28)";
 
         return (
@@ -49,7 +49,7 @@ export const VoiceWaveform: React.FC<VoiceWaveformProps> = ({
               height: `${dynamicHeight}px`,
               borderRadius: "999px",
               background: color,
-              boxShadow: vadActive ? "0 0 6px rgba(182, 255, 46, 0.50)" : "none",
+              boxShadow: vadActive ? "0 0 6px rgba(244, 123, 69, 0.50)" : "none",
               transition: "height 75ms ease-out, background-color 150ms ease",
             }}
           />

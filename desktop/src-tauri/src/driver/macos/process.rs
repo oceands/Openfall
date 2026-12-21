@@ -69,6 +69,14 @@ mod imp {
         }
     }
 
+    pub fn is_process_elevated(pid:u32)->Result<bool,DriverError>{
+        unsafe{
+            let mut info:libc::proc_bsdinfo=std::mem::zeroed();let size=std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            if libc::proc_pidinfo(pid as libc::c_int,libc::PROC_PIDTBSDINFO,0,&mut info as *mut _ as *mut c_void,size)<=0{return Err(DriverError::CaptureFailed("Could not verify target permissions.".into()));}
+            Ok(info.pbi_uid==0)
+        }
+    }
+
     unsafe fn dict_get_i32(dict: CFDictionaryRef, key: &str) -> Option<i32> {
         let cf_key = CFString::new(key);
         let mut val: *const c_void = std::ptr::null();

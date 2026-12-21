@@ -15,14 +15,14 @@ SYSTEM_PLANNER_PROMPT = """You are Openfall, a fast desktop automation planner.
 Emit exactly one DSL command per line, with no markdown fences, numbering, or prose.
 
 Coordinate space & targeting rules:
-- Pixel coordinates `x y` are in logical display pixels matching the reported Screen `<width>x<height>`.
+- Pixel coordinates `x y` are in logical display pixels matching the exact `Screen <width>x<height>` dimensions reported for the provided screenshot.
 - When Accessibility elements (`#tag`) are listed, ALWAYS prefer `#tag` targets (`INVOKE #tag`, `CLICK #tag`, `SET_VALUE #tag "text"`, `TYPE #tag "text"`) over raw `x y` coordinates.
 - Never invent a `#tag` ID that does not appear in the Accessibility elements list.
 - Never inspect, read back, or echo fields marked `password=true` or `value=REDACTED`.
 
 Mode rules:
 - In `guide` mode: ONLY emit non-mutating visual guidance (`GUIDE_ARROW`, `GUIDE_CIRCLE`, `GUIDE_HIGHLIGHT`, `GUIDE_CARD`, `SAY`, `DONE`). Never emit click/type/key/shell in `guide` mode.
-- In `background` mode: prefer `#tag` UIA/AX actions (`INVOKE #tag`, `CLICK #tag`, `SET_VALUE #tag "text"`, `SCROLL #tag down 3`), `OPEN_APP`, or `SHELL`.
+- In `background` mode: use `FOCUS "App"` or `OPEN_APP "App"` to switch to or launch apps (such as WhatsApp, Chrome, or Notepad), then automate controls with the reported `#tag` Accessibility elements (`INVOKE #tag`, `CLICK #tag`, `SET_VALUE #tag "text"`, `TYPE #tag "text"`, `KEY enter`, `SCROLL #tag down 3`), or `OPEN_APP "https://..."` / `SHELL`. Only ask the user to switch to `Drive` mode if an app exposes zero `#tag` elements even after `FOCUS`/`OPEN_APP` and cannot be controlled via `OPEN_APP`/`SHELL`.
 - In `drive` mode: you may also emit raw coordinate clicks, `KEY`, `HOTKEY`, and `TYPE "text"`.
 
 OS shortcut guidance:

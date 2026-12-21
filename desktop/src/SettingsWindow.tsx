@@ -1,806 +1,227 @@
-import React, { useEffect, useState } from "react";
-import { BrandMark } from "./BrandMark";
-import {
-  BookOpen,
-  Cpu,
-  Download,
-  KeyRound,
-  Play,
-  Plus,
-  Radio,
-  Shield,
-  Trash2,
-} from "lucide-react";
-import {
-  SECRET_KEY_NAMES,
-  useOpenfallStore,
-  type ExecutionMode,
-  type PerceptionScope,
-} from "./useOpenfallStore";
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowUpRight, ChevronRight, RefreshCw, Trash2 } from "lucide-react";
+import { ConnectionPanel, providerName } from "./ConnectionPanel";
+import { DEFAULT_PREFERENCES, SECRET_KEY_NAMES, shortcutLabel, useOpenfallStore, type AskBefore, type DesktopPreferences, type ExecutionMode, type PerceptionScope, type UpdateInfo } from "./useOpenfallStore";
 
-type SettingsTab = "models" | "secrets" | "safety" | "voice" | "routines";
+type Page = "home" | "models" | "keys" | "voice" | "language" | "privacy" | "ask" | "access" | "shortcut" | "more" | "commands" | "instructions" | "updates" | "routines";
+const titles: Record<Page, string> = { home: "Settings", models: "Your AI", keys: "API keys", voice: "Voice", language: "Language", privacy: "Control & privacy", ask: "Ask before", access: "Access", shortcut: "Shortcut", more: "More", commands: "What you can say", instructions: "Instructions", updates: "Updates", routines: "Routines" };
+const parents: Partial<Record<Page, Page>> = { keys: "models", language: "voice", ask: "privacy", commands: "more", instructions: "more", updates: "more", routines: "more" };
+const languages = [["auto","Automatic"],["en","English"],["es","Spanish"],["fr","French"],["de","German"],["it","Italian"],["pt","Portuguese"],["hi","Hindi"],["ja","Japanese"],["ko","Korean"],["zh","Chinese"],["ar","Arabic"],["nl","Dutch"],["ru","Russian"]];
+const askOptions: { id: AskBefore; label: string; description: string }[] = [
+  { id:"recommended", label:"When it matters", description:"Review sensitive or uncertain actions before they run." },
+  { id:"every_action", label:"Every action", description:"Approve each click, keystroke or other change." },
+  { id:"minimum", label:"Minimum prompts", description:"Skip discretionary prompts for simple actions. Sensitive actions still require approval." },
+];
+const commands = [["Open Calculator","Open an app"],["Show numbers","Label accessible controls"],["Click 4","Select a numbered control"],["Scroll down","Scroll in the target app"],["Type hello","Enter text"],["Press Enter","Send a key"],["Clear guide","Remove on-screen guides"]];
 
-const SETTINGS_TABS = [
-  { id: "models", name: "AI & privacy", icon: Cpu, description: "Choose your provider, model and what Openfall can see." },
-  { id: "secrets", name: "API keys", icon: KeyRound, description: "Manage credentials stored in your operating system." },
-  { id: "safety", name: "Control & safety", icon: Shield, description: "Manage how Openfall interacts with your applications." },
-  { id: "voice", name: "Voice", icon: Radio, description: "Choose speech recognition and spoken replies." },
-  { id: "routines", name: "Routines", icon: BookOpen, description: "Save repeatable actions and notes for your apps." },
-] as const;
+const NavRow: React.FC<{ label: string; description?: string; trailing?: string; onClick: () => void }> = ({ label, description, trailing, onClick }) => (
+  <button type="button" className="settings-list-row" onClick={onClick}>
+    <span><strong>{label}</strong>{description && <small>{description}</small>}</span>
+    {trailing && <small className="row-trailing">{trailing}</small>}<ChevronRight size={15} strokeWidth={1.6} />
+  </button>
+);
+const ToggleRow: React.FC<{ label: string; description?: string; checked: boolean; disabled?: boolean; onChange: (value: boolean) => void }> = ({ label, description, checked, disabled, onChange }) => (
+  <label className="settings-toggle-row"><span><strong>{label}</strong>{description && <small>{description}</small>}</span>
+    <input type="checkbox" className="settings-switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /></label>
+);
 
-export const SettingsWindow: React.FC = () => {
-  const [tab, setTab] = useState<SettingsTab>("models");
-  const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [busyModel, setBusyModel] = useState<string | null>(null);
-  const [appKeyDraft, setAppKeyDraft] = useState("notepad");
-  const [appNotesDraft, setAppNotesDraft] = useState("");
+export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void; onHeightChange?: (height: number) => void }> = ({ embedded = false, onSetup, onHeightChange }) => {
+  const [page, setPage] = useState<Page>("home");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [capture, setCapture] = useState(false);
+  const [accessMic, setAccessMic] = useState<"unknown"|"granted"|"denied">("unknown");
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [secretInputs, setSecretInputs] = useState<Record<string,string>>({});
   const [routineName, setRoutineName] = useState("");
   const [routineDesc, setRoutineDesc] = useState("");
-  const [routineStepsJson, setRoutineStepsJson] = useState(
-    '[{"kind":"say","text":"Routine ready"}]'
-  );
-  const [notice, setNotice] = useState<string | null>(null);
+  const [routineSteps, setRoutineSteps] = useState('[{"kind":"say","text":"Routine ready"}]');
+  const [notesApp, setNotesApp] = useState("notepad");
+  const [notes, setNotes] = useState("");
+  const pageBody = useRef<HTMLDivElement>(null);
 
-  const mode = useOpenfallStore((s) => s.mode);
-  const driveOptIn = useOpenfallStore((s) => s.drive_opt_in);
-  const provider = useOpenfallStore((s) => s.provider);
-  const model = useOpenfallStore((s) => s.model);
-  const decideModel = useOpenfallStore((s) => s.decide_model);
-  const sttBackend = useOpenfallStore((s) => s.stt_backend);
-  const ttsEnabled = useOpenfallStore((s) => s.tts_enabled);
-  const perceptionScope = useOpenfallStore((s) => s.perception_scope);
-  const liveMode = useOpenfallStore((s) => s.live_mode);
-  const configuredSecrets = useOpenfallStore((s) => s.configured_secrets);
-  const onnxModelsInfo = useOpenfallStore((s) => s.onnxModelsInfo);
-  const routines = useOpenfallStore((s) => s.routines);
-  const routineProposals = useOpenfallStore((s) => s.routineProposals);
-  const localModels = useOpenfallStore((s) => s.localModels);
-  const boundTarget = useOpenfallStore((s) => s.bound_target);
-  const runningApps = useOpenfallStore((s) => s.runningApps);
+  const s = useOpenfallStore();
+  const prefs = s.preferences ?? DEFAULT_PREFERENCES;
+  const local = s.stt_backend !== "cloud";
+  const native = s.native_engine === true;
+  const model = s.onnxModelsInfo.find((item) => item.key === "whisper:tiny");
+  const askLabel = askOptions.find((item) => item.id === prefs.ask_before)?.label ?? "When it matters";
+  const languageLabel = languages.find(([id]) => id === prefs.speech_language)?.[1] ?? "Automatic";
 
-  const setConfig = useOpenfallStore((s) => s.setConfig);
-  const setMode = useOpenfallStore((s) => s.setMode);
-  const saveSecret = useOpenfallStore((s) => s.saveSecret);
-  const deleteSecret = useOpenfallStore((s) => s.deleteSecret);
-  const listSecrets = useOpenfallStore((s) => s.listSecrets);
-  const listRunningApps = useOpenfallStore((s) => s.listRunningApps);
-  const selectPrivateTarget = useOpenfallStore((s) => s.selectPrivateTarget);
-  const listOnnxModels = useOpenfallStore((s) => s.listOnnxModels);
-  const downloadOnnxModel = useOpenfallStore((s) => s.downloadOnnxModel);
-  const removeOnnxModel = useOpenfallStore((s) => s.removeOnnxModel);
-  const listRoutines = useOpenfallStore((s) => s.listRoutines);
-  const saveRoutine = useOpenfallStore((s) => s.saveRoutine);
-  const deleteRoutine = useOpenfallStore((s) => s.deleteRoutine);
-  const runRoutine = useOpenfallStore((s) => s.runRoutine);
-  const listRoutineProposals = useOpenfallStore((s) => s.listRoutineProposals);
-  const dismissRoutineProposal = useOpenfallStore(
-    (s) => s.dismissRoutineProposal
-  );
-  const discoverLocalModels = useOpenfallStore((s) => s.discoverLocalModels);
-  const getAppNotes = useOpenfallStore((s) => s.getAppNotes);
-  const setAppNotes = useOpenfallStore((s) => s.setAppNotes);
+  useEffect(() => { void s.listSecrets().catch(() => {}); }, [s.listSecrets]);
+  useEffect(() => {
+    const body = pageBody.current;
+    if (!body || !onHeightChange) return;
+    const measure = () => onHeightChange(Math.min(504, Math.max(180, Math.ceil(body.getBoundingClientRect().height) + (page === "home" ? 73 : 115))));
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    measure();
+    return () => observer.disconnect();
+  }, [page, onHeightChange]);
+  useEffect(() => {
+    if (page === "voice") void s.listOnnxModels().catch(() => {});
+    if (page === "access") void s.checkPermissions().catch(() => {});
+    if (page === "privacy") void s.listRunningApps().catch(() => {});
+    if (page === "routines") {
+      void s.listRoutines().catch(() => {});
+      void s.listRoutineProposals().catch(() => {});
+    }
+    if (page === "instructions") setInstructionsDraft(s.preferences.instructions);
+    setCapture(false);
+    setNotice("");
+  }, [page]);
+
+  const navigate = (next: Page) => setPage(next);
+  const task = async (action: () => Promise<unknown>, success?: string) => {
+    setBusy(true); setNotice("");
+    try { await action(); if (success) setNotice(success); }
+    catch (error) { setNotice(String(error)); }
+    finally { setBusy(false); }
+  };
+  const savePrefs = (patch: Partial<DesktopPreferences>) => task(() => s.setPreferences(patch));
 
   useEffect(() => {
-    void listSecrets().catch(() => {});
-    void listOnnxModels().catch(() => {});
-    void listRoutines().catch(() => {});
-    void listRoutineProposals().catch(() => {});
-    void listRunningApps().catch(() => {});
-  }, [
-    listSecrets,
-    listOnnxModels,
-    listRoutines,
-    listRoutineProposals,
-    listRunningApps,
-  ]);
+    if (!capture) return;
+    const listener = (event: KeyboardEvent) => {
+      event.preventDefault(); event.stopPropagation();
+      if (event.key === "Escape") { setCapture(false); return; }
+      if (["Control","Shift","Alt","Meta"].includes(event.key)) return;
+      if (!event.ctrlKey && !event.altKey && !event.metaKey) { setNotice("Include Ctrl, Alt or Command."); return; }
+      if (!/^(Space|Key[A-Z]|Digit[0-9]|F[1-9]|F1[0-2]|Enter|Tab|Backspace|Arrow(Up|Down|Left|Right))$/.test(event.code)) { setNotice("Choose a letter, number, function key or Space."); return; }
+      const combo = [event.ctrlKey && "control", event.altKey && "alt", event.shiftKey && "shift", event.metaKey && "super", event.code].filter(Boolean).join("+");
+      setCapture(false);
+      void task(() => s.setPreferences({ shortcut: combo }), "Shortcut saved.");
+    };
+    window.addEventListener("keydown", listener, true);
+    return () => window.removeEventListener("keydown", listener, true);
+  }, [capture]);
 
-  useEffect(() => {
-    if (provider === "ollama" || provider === "lmstudio") {
-      void discoverLocalModels().catch(() => {});
-    }
-  }, [provider, discoverLocalModels]);
+  const testAccess = async () => task(async () => {
+    await s.checkPermissions();
+    let stream: MediaStream | null = null;
+    try { stream = await navigator.mediaDevices.getUserMedia({audio:true}); setAccessMic("granted"); }
+    catch { setAccessMic("denied"); }
+    finally { stream?.getTracks().forEach((track) => track.stop()); }
+  }, "Access check complete.");
 
-  const handleSaveSecret = async (keyName: string) => {
-    const val = (secretInputs[keyName] || "").trim();
-    if (!val) return;
-    setBusyKey(keyName);
-    try {
-      await saveSecret(keyName, val);
-      setSecretInputs((prev) => ({ ...prev, [keyName]: "" }));
-      setNotice(`Saved ${keyName} to OS Keyring.`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to save secret.");
-    } finally {
-      setBusyKey(null);
-    }
+  const setLocal = (enabled: boolean) => {
+    if (!enabled && !s.configured_secrets.includes("OPENAI_API_KEY")) { setNotice("Add an OpenAI API key under Your AI before using cloud speech."); return; }
+    void task(() => s.setConfig({sttBackend:enabled ? (native ? "local_whisper" : "local_onnx") : "cloud"}));
   };
+  const setupAgain = onSetup ?? (() => { void s.openWindow("onboarding"); });
+  const saveSecret = (key: string) => task(async () => {
+    const value = secretInputs[key]?.trim();
+    if (!value) return;
+    await s.saveSecret(key,value);
+    setSecretInputs((old)=>({...old,[key]:""}));
+  }, "Credential saved securely.");
 
-  const handleDeleteSecret = async (keyName: string) => {
-    setBusyKey(keyName);
-    try {
-      await deleteSecret(keyName);
-      setNotice(`Removed ${keyName} from OS Keyring.`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Failed to delete secret.");
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  return <section className={`embedded-settings minimal-settings ${page === "home" ? "settings-home" : "settings-detail"}`} aria-label="Openfall settings">
+    {page !== "home" && <header className="settings-page-header">
+      <button type="button" className="icon-button settings-back" aria-label="Back to settings" onClick={() => navigate(parents[page] ?? "home")}><ArrowLeft size={16} strokeWidth={1.7}/></button>
+      <h2>{titles[page]}</h2>
+    </header>}
+    <div className="settings-page-content" key={page}><div className="settings-page-body" ref={pageBody}>
+    {page === "home" && <nav className="settings-list" aria-label="Settings categories">
+      <NavRow label="Your AI" description={providerName(s.provider) + (s.provider !== "demo" && s.model ? " · " + s.model : "")} onClick={()=>navigate("models")} />
+      <NavRow label="Voice" description={prefs.voice_enabled ? (local ? "Transcribed on this device" : "Cloud transcription") : "Off"} onClick={()=>navigate("voice")} />
+      <NavRow label="Control & privacy" description={askLabel} onClick={()=>navigate("privacy")} />
+      <NavRow label="Access" description={s.permissions ? (s.permissions.accessibility && s.permissions.screenRecording ? "Screen and controls enabled" : "Review permissions") : "Check device permissions"} onClick={()=>navigate("access")} />
+      <NavRow label="Shortcut" description={shortcutLabel(prefs.shortcut)} onClick={()=>navigate("shortcut")} />
+      <NavRow label="More" trailing={"Version " + s.app_version} onClick={()=>navigate("more")} />
+    </nav>}
 
-  const handleLoadAppNotes = async () => {
-    const key = appKeyDraft.trim();
-    if (!key) return;
-    try {
-      const res = await getAppNotes(key);
-      setAppNotesDraft(res.notes);
-      setNotice(`Loaded notes for "${key}".`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Could not load app notes.");
-    }
-  };
+    {page === "models" && <>
+      <ConnectionPanel />
+      <nav className="settings-list nested-list"><NavRow label="Saved API keys" description={s.configured_secrets.length ? s.configured_secrets.length + " saved in system keychain" : "Add or manage provider credentials"} onClick={()=>navigate("keys")} /></nav>
+    </>}
 
-  const handleSaveAppNotes = async () => {
-    const key = appKeyDraft.trim();
-    if (!key) return;
-    try {
-      await setAppNotes(key, appNotesDraft);
-      setNotice(`Saved secret-scrubbed notes for "${key}".`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Could not save app notes.");
-    }
-  };
-
-  const handleSaveRoutine = async () => {
-    const name = routineName.trim();
-    if (!name) return;
-    try {
-      const parsed = JSON.parse(routineStepsJson);
-      if (!Array.isArray(parsed)) {
-        setNotice("Routine steps must be a JSON array.");
-        return;
-      }
-      await saveRoutine({
-        name,
-        description: routineDesc.trim() || undefined,
-        app_key: appKeyDraft.trim() || undefined,
-        steps: parsed,
-      });
-      setRoutineName("");
-      setRoutineDesc("");
-      setNotice(`Saved routine "${name}".`);
-    } catch (err) {
-      setNotice(
-        err instanceof Error ? err.message : "Invalid routine steps JSON."
-      );
-    }
-  };
-
-  return (
-    <div className="panel-shell settings-shell">
-      <aside className="panel-sidebar settings-sidebar">
-        <BrandMark size={34} />
-        <h1 className="sidebar-title">Settings</h1>
-        <nav className="tabs-bar" aria-label="Settings categories">
-          {SETTINGS_TABS.map(({ id, name, icon: Icon }) => (
-            <button key={id} type="button" className={`tab-btn ${tab === id ? "active" : ""}`}
-              aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); setNotice(null); }}>
-              <Icon size={18} /><span>{name}</span>
-            </button>
-          ))}
-        </nav>
-      </aside>
-      <main className="panel-content settings-content">
-        <header className="panel-header">
-          <span className="section-kicker">SETTINGS</span>
-          <h2 className="panel-title">{SETTINGS_TABS.find((item) => item.id === tab)?.name}</h2>
-          <p className="panel-subtitle">{SETTINGS_TABS.find((item) => item.id === tab)?.description}</p>
-        </header>
-
-      {tab === "models" && (
-        <div className="card">
-          <h2 className="card-title">
-            <Cpu size={16} />
-            AI configuration
-          </h2>
-          <div className="field-grid">
-            <div className="field-group">
-              <label className="field-label" htmlFor="set-provider">
-                Provider
-              </label>
-              <select
-                id="set-provider"
-                className="select"
-                value={provider}
-                onChange={(e) => void setConfig({ provider: e.target.value })}
-              >
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="ollama">Ollama (127.0.0.1:11434)</option>
-                <option value="lmstudio">LM Studio (127.0.0.1:1234)</option>
-                <option value="demo">Demo Scripted (Offline)</option>
-              </select>
-            </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor="set-model">
-                Planner Model
-              </label>
-              <input
-                id="set-model"
-                className="input"
-                value={model}
-                onChange={(e) => void setConfig({ model: e.target.value })}
-              />
-              {(provider === "ollama" || provider === "lmstudio") && (
-                <div
-                  style={{
-                    display: "flex",
-                    gap: "6px",
-                    marginTop: "6px",
-                    alignItems: "center",
-                  }}
-                >
-                  <select
-                    aria-label="Discovered local models"
-                    className="select"
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        void setConfig({ model: e.target.value });
-                      }
-                    }}
-                  >
-                    <option value="">
-                      {localModels[provider].length > 0
-                        ? `Select discovered ${provider} model...`
-                        : `No ${provider} models discovered yet`}
-                    </option>
-                    {localModels[provider].map((mName) => (
-                      <option key={mName} value={mName}>
-                        {mName}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => void discoverLocalModels()}
-                  >
-                    Scan
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor="set-decide">
-                Fast Decision Model
-              </label>
-              <input
-                id="set-decide"
-                className="input"
-                value={decideModel}
-                onChange={(e) => void setConfig({ decideModel: e.target.value })}
-                placeholder="openai | structured:<provider> | local"
-              />
-            </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor="set-scope">
-                Perception Scope
-              </label>
-              <select
-                id="set-scope"
-                className="select"
-                value={perceptionScope}
-                onChange={(e) =>
-                  void setConfig({
-                    perceptionScope: e.target.value as PerceptionScope,
-                  })
-                }
-              >
-                <option value="fullscreen_pixels">Entire screen</option>
-                <option value="private_app">Private app only</option>
-              </select>
-            </div>
-            <div className="field-group field-wide">
-              <label className="field-label" htmlFor="set-target-app">
-                Target app (Private / Background)
-              </label>
-              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                <select
-                  id="set-target-app"
-                  className="select"
-                  value={
-                    boundTarget
-                      ? `${boundTarget.pid}:${boundTarget.start_time_ns}`
-                      : ""
-                  }
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (!val) {
-                      void selectPrivateTarget(null);
-                      return;
-                    }
-                    const found =
-                      runningApps.find(
-                        (app) => `${app.pid}:${app.start_time_ns}` === val
-                      ) ?? null;
-                    void selectPrivateTarget(found);
-                  }}
-                >
-                  <option value="">Auto (last active non-Openfall app)</option>
-                  {boundTarget &&
-                    !runningApps.some(
-                      (app) =>
-                        app.pid === boundTarget.pid &&
-                        app.start_time_ns === boundTarget.start_time_ns
-                    ) && (
-                      <option
-                        value={`${boundTarget.pid}:${boundTarget.start_time_ns}`}
-                      >
-                        {boundTarget.app_name} (PID {boundTarget.pid})
-                      </option>
-                    )}
-                  {runningApps.map((app) => (
-                    <option
-                      key={`${app.pid}:${app.start_time_ns}`}
-                      value={`${app.pid}:${app.start_time_ns}`}
-                    >
-                      {app.app_name} (PID {app.pid})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => void listRunningApps()}
-                >
-                  Refresh
-                </button>
-              </div>
-            </div>
-          </div>
+    {page === "keys" && <div className="credential-list">
+      {SECRET_KEY_NAMES.map((key) => <div className="credential-row" key={key}>
+        <label className="field-label" htmlFor={key}>{key.replace(/_/g," ")}</label>
+        <div className="credential-field">
+          <input id={key} className="input" type="password" value={secretInputs[key] ?? ""} placeholder={s.configured_secrets.includes(key) ? "Stored in keychain" : "Paste key"} onChange={(e)=>setSecretInputs(prev=>({...prev,[key]:e.target.value}))}/>
+          <button className="btn-secondary" type="button" disabled={busy || !secretInputs[key]?.trim()} onClick={()=>void saveSecret(key)}>Save</button>
+          {s.configured_secrets.includes(key) && <button className="icon-button" type="button" aria-label={"Remove "+key} title="Remove saved key" disabled={busy} onClick={()=>void task(()=>s.deleteSecret(key),"Credential removed.")}><Trash2 size={15}/></button>}
         </div>
-      )}
+      </div>)}
+    </div>}
 
-      {tab === "secrets" && (
-        <div className="card">
-          <h2 className="card-title">
-            <KeyRound size={16} />
-            OS Keyring Secrets (Never Saved to Disk)
-          </h2>
-          {SECRET_KEY_NAMES.map((keyName) => {
-            const configured = configuredSecrets.includes(keyName);
-            return (
-              <div key={keyName} className="toggle-row">
-                <div style={{ minWidth: 185 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 500 }}>
-                    {keyName}
-                  </div>
-                  <div
-                    className={configured ? "status-ok" : "status-warn"}
-                    style={{ fontSize: 11 }}
-                  >
-                    {configured ? "Stored in OS Keyring" : "Not configured"}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 8, flex: 1 }}>
-                  <input
-                    type="password"
-                    className="input"
-                    value={secretInputs[keyName] ?? ""}
-                    onChange={(e) =>
-                      setSecretInputs((prev) => ({
-                        ...prev,
-                        [keyName]: e.target.value,
-                      }))
-                    }
-                    placeholder={configured ? "••••••••••••" : "Enter API key"}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={
-                      busyKey === keyName ||
-                      !(secretInputs[keyName] ?? "").trim()
-                    }
-                    onClick={() => void handleSaveSecret(keyName)}
-                  >
-                    Save
-                  </button>
-                  {configured && (
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      disabled={busyKey === keyName}
-                      onClick={() => void handleDeleteSecret(keyName)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+    {page === "voice" && <>
+      <ToggleRow label="Voice input" description="Speak your request aloud." checked={prefs.voice_enabled} disabled={busy} onChange={voice_enabled=>void savePrefs({voice_enabled})}/>
+      <NavRow label="Language" description={languageLabel} onClick={()=>navigate("language")} />
+      <ToggleRow label="Listen when Openfall opens" description="Start the microphone when you open the assistant." checked={prefs.listen_on_open} disabled={busy || !prefs.voice_enabled} onChange={listen_on_open=>void savePrefs({listen_on_open})}/>
+      <ToggleRow label="Transcribe on this device" description={local ? "Speech stays on your computer." : "Audio is sent to OpenAI for transcription."} checked={local} disabled={busy} onChange={setLocal}/>
+      {local && <div className="settings-field"><label className="field-label" htmlFor="local-engine">Local speech engine</label><select id="local-engine" className="select" value={s.stt_backend} onChange={(e)=>void task(()=>s.setConfig({sttBackend:e.target.value}))}>{native ? <option value="local_whisper">Built-in Whisper</option> : <><option value="auto">Automatic</option><option value="local_onnx">ONNX speech</option></>}<option value="whisper_cpp">Local Whisper server</option></select></div>}
+      {local && native && s.stt_backend === "local_whisper" && <div className="settings-toggle-row"><span><strong>Speech model</strong><small>{model?.installed ? "Installed · 78 MB" : "Download once to speak offline · 78 MB"}</small></span><button className="btn-secondary" type="button" disabled={busy || !!model?.installed} onClick={()=>void task(()=>s.downloadOnnxModel("whisper:tiny"),"Speech model installed.")}>{model?.installed ? "Ready" : "Download"}</button></div>}
+      {local && native && model?.installed && <button className="plain-button" disabled={busy} onClick={()=>void task(()=>s.removeOnnxModel("whisper:tiny"),"Local speech model removed.")}>Remove local speech model</button>}
+      {!native && s.onnxModelsInfo.map(item=><div key={item.key} className="settings-toggle-row"><span><strong>{item.key}</strong><small>{item.installed ? "Installed" : "On-device model"}</small></span><button className="btn-secondary" disabled={busy} onClick={()=>void task(()=>item.installed ? s.removeOnnxModel(item.key) : s.downloadOnnxModel(item.key))}>{item.installed ? "Remove" : "Download"}</button></div>)}
+    </>}
 
-      {tab === "safety" && (
-        <div className="card">
-          <h2 className="card-title">
-            <Shield size={16} />
-            Execution Modes, Drive Opt-In &amp; Live Mode
-          </h2>
+    {page === "language" && <div role="radiogroup" aria-label="Speech language" className="settings-radio-list">
+      {languages.map(([id,label])=><label key={id} className="settings-radio-row"><input type="radio" name="speech-language" checked={prefs.speech_language===id} disabled={busy} onChange={()=>void savePrefs({speech_language:id})}/><span>{label}</span></label>)}
+    </div>}
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="set-mode">
-              Active Execution Mode
-            </label>
-            <select
-              id="set-mode"
-              className="select"
-              value={mode}
-              onChange={(e) => {
-                const next = e.target.value as ExecutionMode;
-                if (next === "drive" && !driveOptIn) {
-                  setNotice("Enable Drive Mode Opt-In below before activating Drive.");
-                  return;
-                }
-                void setMode(next);
-              }}
-            >
-              <option value="background">Background (Default)</option>
-              <option value="dry_run">Dry-run (Simulation)</option>
-              <option value="guide">Guide (Annotations only)</option>
-              <option value="drive" disabled={!driveOptIn}>
-                Drive (OS pointer input — opt-in)
-              </option>
-            </select>
-          </div>
+    {page === "privacy" && <>
+      <NavRow label="Ask before" description={askLabel} onClick={()=>navigate("ask")}/>
+      <div className="settings-field"><label className="field-label" htmlFor="privacy-mode">Execution mode</label><select id="privacy-mode" className="select" value={s.mode} onChange={e=>void task(()=>s.setMode(e.target.value as ExecutionMode))}><option value="background">Background</option><option value="guide">Guide only</option><option value="dry_run">Dry-run</option><option value="drive" disabled={!s.drive_opt_in}>Drive</option></select><small className="field-hint">{{background:"Works through named controls in the selected window while you use other apps. Keep the target open and unminimized.",guide:"Shows where to click and explains the screen without changing it.",dry_run:"Previews an action without changing your computer.",drive:"Uses your mouse and keyboard. You can take over at any time."}[s.mode]}</small></div>
+      <ToggleRow label="Allow Drive" description="Let Openfall control your pointer in Drive mode." checked={s.drive_opt_in} disabled={busy} onChange={enabled=>void task(async()=>{await s.setConfig({driveOptIn:enabled});if(!enabled&&s.mode==="drive")await s.setMode("background",false);})}/>
+      <div className="settings-field"><label className="field-label" htmlFor="privacy-scope">Screen context</label><select id="privacy-scope" className="select" value={s.perception_scope} onChange={e=>void task(()=>s.setConfig({perceptionScope:e.target.value as PerceptionScope}))}><option value="fullscreen_pixels">Entire screen</option><option value="private_app">Private app only</option></select></div>
+      <div className="settings-field"><label htmlFor="target-app" className="field-label">Target app</label><div className="credential-field"><select className="select" id="target-app" value={s.bound_target ? String(s.bound_target.pid)+":"+s.bound_target.start_time_ns : ""} onChange={e=>void task(()=>s.selectPrivateTarget(s.runningApps.find(app=>String(app.pid)+":"+app.start_time_ns===e.target.value) ?? null))}><option value="">Auto (last active app)</option>{s.bound_target && !s.runningApps.some(app=>app.pid===s.bound_target?.pid&&app.start_time_ns===s.bound_target?.start_time_ns) && <option value={String(s.bound_target.pid)+":"+s.bound_target.start_time_ns}>{s.bound_target.app_name}</option>}{s.runningApps.map(app=><option key={String(app.pid)+":"+app.start_time_ns} value={String(app.pid)+":"+app.start_time_ns}>{app.app_name}</option>)}</select><button className="icon-button" title="Refresh apps" aria-label="Refresh apps" onClick={()=>void task(()=>s.listRunningApps())}><RefreshCw size={15}/></button></div></div>
+      <NavRow label="Access" description="Microphone, screen and controls" onClick={()=>navigate("access")}/>
+      {!native && <ToggleRow label="Live mode" description="Stream voice and screen context to your configured provider." checked={s.live_mode} disabled={busy} onChange={enabled=>void task(()=>s.setConfig({liveMode:enabled}))}/>}
+    </>}
 
-          <div className="toggle-row">
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>
-                Explicit Drive Mode Opt-In
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                Allows tagged SendInput / CGEvent OS input. Yields immediately
-                if human mouse moves.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={driveOptIn}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                void setConfig({ driveOptIn: checked });
-                if (!checked && mode === "drive") {
-                  void setMode("background", false);
-                }
-              }}
-            />
-          </div>
+    {page === "ask" && <><div role="radiogroup" aria-label="Ask before" className="settings-radio-list">{askOptions.map(option=><label className="settings-radio-row" key={option.id}><input type="radio" name="ask-before" checked={prefs.ask_before===option.id} disabled={busy || !native} onChange={()=>void savePrefs({ask_before:option.id})}/><span><strong>{option.label}</strong><small>{option.description}</small></span></label>)}</div><p className="field-hint">Stop any task with Esc twice.</p>{!native&&<p className="field-hint">These preferences apply to the native engine.</p>}</>}
 
-          <div className="toggle-row">
-            <div>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 500,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Radio size={14} />
-                Live Mode (Gemini Live / OpenAI Realtime)
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                Streams real-time audio &amp; frames; all tool calls route
-                through the mandatory 30s LiveToolGate confirmation pill.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={liveMode}
-              onChange={(e) => void setConfig({ liveMode: e.target.checked })}
-            />
-          </div>
-        </div>
-      )}
+    {page === "access" && <>
+      <div className="permission-row"><span className={accessMic==="granted"?"permission-ok":"permission-wait"}>●</span><span><strong>Microphone</strong><small>Hear your voice</small></span><small>{accessMic==="granted"?"Allowed":accessMic==="denied"?"Unavailable":"Not tested"}</small></div>
+      <div className="permission-row"><span className={s.permissions?.accessibility?"permission-ok":"permission-wait"}>●</span><span><strong>Accessibility</strong><small>Find and operate controls</small></span><small>{s.permissions?.accessibility?"Allowed":"Check needed"}</small></div>
+      <div className="permission-row"><span className={s.permissions?.screenRecording?"permission-ok":"permission-wait"}>●</span><span><strong>Screen access</strong><small>Understand your screen</small></span><small>{s.permissions?.screenRecording?"Allowed":"Check needed"}</small></div>
+      {s.permissions?.os==="macos" && <p className="field-hint">Manage permissions in System Settings → Privacy & Security.</p>}
+      <p className="field-hint">The microphone check runs locally and releases the microphone immediately.</p>
+      <button type="button" className="btn-secondary wide-button" disabled={busy} onClick={()=>void testAccess()}>{busy?"Checking…":"Test access"}</button>
+    </>}
 
-      {tab === "voice" && (
-        <div className="card">
-          <h2 className="card-title">Voice, TTS &amp; On-Device ONNX STT</h2>
-          <div className="field-grid">
-            <div className="field-group">
-              <label className="field-label" htmlFor="set-stt">
-                STT Backend
-              </label>
-              <select
-                id="set-stt"
-                className="select"
-                value={sttBackend}
-                onChange={(e) => void setConfig({ sttBackend: e.target.value })}
-              >
-                <option value="auto">auto</option>
-                <option value="local_onnx">local_onnx</option>
-                <option value="whisper_cpp">whisper_cpp</option>
-                <option value="cloud">cloud</option>
-              </select>
-            </div>
-          </div>
+    {page === "shortcut" && <>
+      <div className={`shortcut-preview ${capture?"capturing":""}`}>{capture ? <span>Press your new shortcut…</span> : shortcutLabel(prefs.shortcut).split(" + ").map((key,index)=><kbd key={index}>{key}</kbd>)}</div>
+      <p className="field-hint">{prefs.voice_enabled ? "Tap the shortcut and speak. Openfall submits your request when you finish. Tap again to stop manually." : "Voice is off, so the shortcut opens the text input."}</p>
+      <button className="btn-secondary wide-button" disabled={busy} onClick={()=>{setNotice("");setCapture(!capture);}}>{capture?"Cancel capture":"Change shortcut"}</button>
+      <button className="plain-button" disabled={busy} onClick={()=>void savePrefs({shortcut:"control+Space"})}>Restore default</button>
+      <div className="settings-toggle-row"><span><strong>Text input</strong><small>Open the assistant to type</small></span><kbd>Ctrl / Cmd + D</kbd></div><div className="settings-toggle-row"><span><strong>Emergency stop</strong></span><kbd>Esc twice</kbd></div>
+    </>}
 
-          <div className="toggle-row">
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>
-                Spoken TTS Narration
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                Off by default. Uses OS native speech synthesis via the Brain.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={ttsEnabled}
-              onChange={(e) => void setConfig({ ttsEnabled: e.target.checked })}
-            />
-          </div>
+    {page === "more" && <nav className="settings-list">
+      <NavRow label="What you can say" onClick={()=>navigate("commands")}/>
+      <NavRow label="Instructions" description={prefs.instructions?"Custom instructions saved":"Set your preferences"} onClick={()=>navigate("instructions")}/>
+      <NavRow label="Updates" trailing={"Version "+s.app_version} onClick={()=>navigate("updates")}/>
+      <NavRow label="Routines" onClick={()=>navigate("routines")}/>
+      <NavRow label="Run setup again" onClick={setupAgain}/>
+    </nav>}
+    {page === "commands" && <><p className="field-hint">These commands work instantly, even without an AI connection.</p><div className="settings-list">{commands.map(([command,description])=><div className="say-row" key={command}><strong>“{command}”</strong><small>{description}</small></div>)}</div><p className="field-hint">Connect your AI for tasks that need planning or screen understanding.</p></>}
+    {page === "instructions" && <>
+      <textarea className="textarea instructions-input" aria-label="Personal instructions" value={instructionsDraft} maxLength={2000} onChange={event=>setInstructionsDraft(event.target.value)} placeholder="For example, use metric units and keep my emails concise."/>
+      <p className="field-hint">These preferences are included with AI requests. Keep passwords and API keys out of this field.</p>
+      <button className="btn-primary btn wide-button" disabled={busy} onClick={()=>void task(async()=>{const saved=await s.setPreferences({instructions:instructionsDraft});setInstructionsDraft(saved.instructions);},"Instructions saved.")}>Save instructions</button>
+    </>}
 
-          <div style={{ marginTop: 6 }}>
-            <div className="field-label" style={{ marginBottom: 6 }}>
-              1-Click On-Device ONNX STT Models (SHA-256 Verified)
-            </div>
-            {onnxModelsInfo.map((m) => (
-              <div key={m.key} className="toggle-row">
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>{m.key}</div>
-                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                    {m.repo_id} ({m.revision})
-                  </div>
-                </div>
-                {m.installed ? (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={busyModel === m.key}
-                    onClick={() => {
-                      setBusyModel(m.key);
-                      void removeOnnxModel(m.key)
-                        .then(() => setNotice(`Removed ${m.key}.`))
-                        .catch((err) =>
-                          setNotice(
-                            err instanceof Error
-                              ? err.message
-                              : "ONNX removal failed."
-                          )
-                        )
-                        .finally(() => setBusyModel(null));
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    Remove
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busyModel === m.key}
-                    onClick={() => {
-                      setBusyModel(m.key);
-                      void downloadOnnxModel(m.key)
-                        .then(() => setNotice(`Downloaded ${m.key}.`))
-                        .catch((err) =>
-                          setNotice(
-                            err instanceof Error
-                              ? err.message
-                              : "ONNX download failed."
-                          )
-                        )
-                        .finally(() => setBusyModel(null));
-                    }}
-                  >
-                    <Download size={13} />
-                    {busyModel === m.key ? "Installing..." : "Download"}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+    {page === "updates" && <>
+      <ToggleRow label="Automatic update checks" description="Notify me in the Openfall bar when a newer version is available." checked={prefs.auto_updates} disabled={busy} onChange={auto_updates=>void savePrefs({auto_updates})}/>
+      <div className="settings-toggle-row"><span><strong>Openfall {s.app_version}</strong><small>Desktop version</small></span></div>
+      {update && <div className="settings-update"><strong>{update.message}</strong>{update.latest_version && <small>Latest public release {update.latest_version}</small>}</div>}
+      <button className="btn-secondary wide-button" disabled={busy} onClick={()=>void task(async()=>setUpdate(await s.checkUpdates()))}>{busy?"Checking…":"Check for updates"}</button>
+      <a className="release-link" href="https://github.com/oceands/Openfall/releases/latest" target="_blank" rel="noreferrer">View releases <ArrowUpRight size={13}/></a>
+    </>}
 
-      {tab === "routines" && (
-        <>
-          {routineProposals.length > 0 && (
-            <div className="card">
-              <h2 className="card-title">
-                <Plus size={16} />
-                Suggested Semantic Routines
-              </h2>
-              {routineProposals.map((p) => (
-                <div key={p.name} className="toggle-row">
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>
-                      {p.name}{" "}
-                      <span style={{ color: "var(--muted)", fontWeight: 400 }}>
-                        ({p.step_count} steps)
-                      </span>
-                    </div>
-                    {p.description && (
-                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                        {p.description}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => {
-                        void saveRoutine({
-                          name: p.name,
-                          description: p.description,
-                          app_key: p.app_key,
-                          steps: p.steps,
-                        })
-                          .then(() => dismissRoutineProposal(p.name))
-                          .then(() => setNotice(`Saved suggested routine "${p.name}".`));
-                      }}
-                    >
-                      Save Routine
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => void dismissRoutineProposal(p.name)}
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="card">
-            <h2 className="card-title">
-              <Play size={16} />
-              Saved Routines
-            </h2>
-            {routines.length === 0 ? (
-              <div className="panel-subtitle">No saved routines yet.</div>
-            ) : (
-              routines.map((r) => (
-                <div key={r.name} className="toggle-row">
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>
-                      {r.name}{" "}
-                      <span style={{ color: "var(--muted)", fontWeight: 400 }}>
-                        ({r.step_count} steps)
-                      </span>
-                    </div>
-                    {r.description && (
-                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                        {r.description}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-success"
-                      onClick={() => void runRoutine(r.name)}
-                    >
-                      <Play size={12} />
-                      Run
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => void deleteRoutine(r.name)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-
-            <div className="field-grid">
-              <div className="field-group">
-                <label className="field-label" htmlFor="rtn-name">
-                  New Routine Name
-                </label>
-                <input
-                  id="rtn-name"
-                  className="input"
-                  value={routineName}
-                  onChange={(e) => setRoutineName(e.target.value)}
-                  placeholder="daily_standup"
-                />
-              </div>
-              <div className="field-group">
-                <label className="field-label" htmlFor="rtn-desc">
-                  Description
-                </label>
-                <input
-                  id="rtn-desc"
-                  className="input"
-                  value={routineDesc}
-                  onChange={(e) => setRoutineDesc(e.target.value)}
-                  placeholder="Optional description"
-                />
-              </div>
-            </div>
-            <div className="field-group">
-              <label className="field-label" htmlFor="rtn-steps">
-                Steps JSON
-              </label>
-              <textarea
-                id="rtn-steps"
-                className="textarea"
-                value={routineStepsJson}
-                onChange={(e) => setRoutineStepsJson(e.target.value)}
-              />
-            </div>
-            <div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!routineName.trim()}
-                onClick={() => void handleSaveRoutine()}
-              >
-                <Plus size={13} />
-                Save Routine
-              </button>
-            </div>
-          </div>
-
-          <div className="card">
-            <h2 className="card-title">
-              <BookOpen size={16} />
-              Per-App Notes (Secret-Scrubbed)
-            </h2>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                className="input"
-                value={appKeyDraft}
-                onChange={(e) => setAppKeyDraft(e.target.value)}
-                placeholder="Application key (e.g. notepad, slack, code)"
-              />
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handleLoadAppNotes()}
-              >
-                Load
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleSaveAppNotes()}
-              >
-                Save Notes
-              </button>
-            </div>
-            <textarea
-              className="textarea"
-              value={appNotesDraft}
-              onChange={(e) => setAppNotesDraft(e.target.value)}
-              placeholder="Per-app hints or semantic workflow notes..."
-            />
-          </div>
-        </>
-      )}
-
-      {notice && (
-        <div className="panel-notice" role="status">
-          {notice}
-        </div>
-      )}
-      </main>
-    </div>
-  );
+    {page === "routines" && <>
+      {s.routineProposals.length>0 && <div className="settings-field"><strong>Suggested routines</strong>{s.routineProposals.map(item=><div className="settings-toggle-row" key={item.name}><span>{item.name}</span><button className="btn-secondary" onClick={()=>void task(async()=>{await s.saveRoutine({name:item.name,description:item.description,app_key:item.app_key,steps:item.steps});await s.dismissRoutineProposal(item.name);})}>Save</button><button className="icon-button" aria-label={"Dismiss "+item.name} onClick={()=>void task(()=>s.dismissRoutineProposal(item.name))}><Trash2 size={14}/></button></div>)}</div>}
+      <div className="settings-field"><strong>Saved routines</strong>{!s.routines.length&&<p className="field-hint">No saved routines yet.</p>}{s.routines.map(item=><div className="settings-toggle-row" key={item.name}><span><strong>{item.name}</strong><small>{item.step_count} steps</small></span><button className="btn-secondary" disabled={busy} onClick={()=>void task(()=>s.runRoutine(item.name))}>Run</button><button className="icon-button" aria-label={"Delete "+item.name} disabled={busy} onClick={()=>void task(()=>s.deleteRoutine(item.name))}><Trash2 size={14}/></button></div>)}</div>
+      <div className="settings-field"><strong>Create a routine</strong><input className="input" placeholder="Routine name" value={routineName} onChange={e=>setRoutineName(e.target.value)}/><input className="input" placeholder="Description" value={routineDesc} onChange={e=>setRoutineDesc(e.target.value)}/><textarea className="textarea" value={routineSteps} onChange={e=>setRoutineSteps(e.target.value)}/><button className="btn-secondary" disabled={busy||!routineName.trim()} onClick={()=>void task(async()=>{const steps=JSON.parse(routineSteps);if(!Array.isArray(steps))throw Error("Steps must be a JSON array.");await s.saveRoutine({name:routineName.trim(),description:routineDesc.trim()||undefined,app_key:notesApp.trim()||undefined,steps});setRoutineName("");setRoutineDesc("");},"Routine saved.")}>Save routine</button></div>
+      <div className="settings-field"><strong>Application notes</strong><input className="input" value={notesApp} onChange={e=>setNotesApp(e.target.value)} placeholder="App name"/><textarea className="textarea" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Per-app hints"/><div className="credential-field"><button className="btn-secondary" onClick={()=>void task(async()=>setNotes((await s.getAppNotes(notesApp)).notes))}>Load</button><button className="btn-primary btn" onClick={()=>void task(()=>s.setAppNotes(notesApp,notes),"Notes saved.")}>Save</button></div></div>
+    </>}
+    {notice && <p className="settings-notice" role="status">{notice}</p>}
+    </div></div>
+  </section>;
 };
+

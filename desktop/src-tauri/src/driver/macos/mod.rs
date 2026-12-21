@@ -20,6 +20,7 @@ pub struct MacosDriver {
     frame_seq: AtomicU64,
     pipeline: Mutex<CapturePipeline>,
     latest_elements: Mutex<Vec<A11yElement>>,
+    last_screen_dims: Mutex<Option<(u32, u32, u32, u32)>>,
 }
 
 impl Default for MacosDriver {
@@ -34,12 +35,26 @@ impl MacosDriver {
             frame_seq: AtomicU64::new(0),
             pipeline: Mutex::new(CapturePipeline::new()),
             latest_elements: Mutex::new(Vec::new()),
+            last_screen_dims: Mutex::new(None),
         }
     }
 }
 
 #[cfg(target_os = "macos")]
 impl OsDriver for MacosDriver {
+    fn reset_capture(&self) {
+        *self.pipeline.lock().unwrap() = CapturePipeline::new();
+    }
+
+    fn capture_background_perception(&self, scope:PerceptionScope, target:&PrivateTarget)->Result<PerceptionSnapshot,DriverError>{
+        if process::proc_start_time_ns(target.pid)?!=target.start_time_ns {return Err(DriverError::TargetMismatch{expected:target.app_name.clone(),actual:"The app restarted".into()});}
+        if process::is_process_elevated(target.pid)? {return Err(DriverError::ActionFailed("That app is elevated.".into()));}
+        let elements=filter_and_tag_a11y_elements(ax::walk_ax_tree(target.pid)?);
+        *self.latest_elements.lock().unwrap()=elements.clone();
+        let seq=self.frame_seq.fetch_add(1,Ordering::SeqCst);
+        Ok(PerceptionSnapshot{frame_meta:PerceptionFrameMetaPayload{frame_seq:seq,width:1,height:1,scope,app_pid:Some(target.pid),app_start_time_ns:Some(target.start_time_ns),app_name:Some(target.app_name.clone()),is_elevated_admin:false,frame_hash:format!("ax-{seq}"),changed_regions:None,filtered_animated_banner:false},jpeg_bytes:None,a11y_tree:Some(PerceptionA11yTreePayload{frame_seq:seq,app_pid:target.pid,app_start_time_ns:target.start_time_ns,app_name:target.app_name.clone(),window_title:target.app_name.clone(),is_elevated_admin:false,elements})})
+    }
+
     fn capture_perception(
         &self,
         scope: PerceptionScope,
@@ -62,6 +77,16 @@ impl OsDriver for MacosDriver {
         if scope == PerceptionScope::FullscreenPixels {
             let (w, h, rgba) = capture::capture_screen_rgba()?;
             let processed = self.pipeline.lock().unwrap().process_rgba(w, h, &rgba)?;
+            *self.last_screen_dims.lock().unwrap() = Some((w, h, processed.width, processed.height));
+            let a11y_tree = active.as_ref().and_then(|(target, title)| {
+                let elements = filter_and_tag_a11y_elements(ax::walk_ax_tree(target.pid).ok()?);
+                Some(PerceptionA11yTreePayload {
+                    frame_seq: seq, app_pid: target.pid, app_start_time_ns: target.start_time_ns,
+                    app_name: target.app_name.clone(), window_title: title.clone(),
+                    is_elevated_admin: is_elevated, elements,
+                })
+            });
+            *self.latest_elements.lock().unwrap() = a11y_tree.as_ref().map(|tree|tree.elements.clone()).unwrap_or_default();
             return Ok(PerceptionSnapshot {
                 frame_meta: PerceptionFrameMetaPayload {
                     frame_seq: seq,
@@ -81,7 +106,7 @@ impl OsDriver for MacosDriver {
                     filtered_animated_banner: processed.filtered_animated_banner,
                 },
                 jpeg_bytes: processed.jpeg_bytes,
-                a11y_tree: None,
+                a11y_tree,
             });
         }
 
@@ -147,7 +172,10 @@ impl OsDriver for MacosDriver {
     ) -> Result<ActionOutcome, DriverError> {
         let actual = process::active_app_identity()?;
         if let Some(expected) = target {
-            check_target_match(expected, actual.as_ref())?;
+            if mode==ExecutionMode::Background {
+                if process::proc_start_time_ns(expected.pid)?!=expected.start_time_ns{return Err(DriverError::TargetMismatch{expected:expected.app_name.clone(),actual:"The app restarted".into()});}
+                if process::is_process_elevated(expected.pid)? {return Err(DriverError::ActionFailed("That app is elevated.".into()));}
+            } else { check_target_match(expected, actual.as_ref())?; }
         }
 
         if mode == ExecutionMode::Guide
@@ -169,20 +197,19 @@ impl OsDriver for MacosDriver {
             });
         }
 
-        if mode == ExecutionMode::Background {
-            if cmd.kind == CommandKind::OpenApp {
-                if let Some(app) = &cmd.app_name {
-                    std::process::Command::new("open")
-                        .args(["-a", app])
-                        .spawn()
-                        .map_err(|e| DriverError::ActionFailed(format!("open -a failed: {e}")))?;
-                    return Ok(ActionOutcome {
-                        executed: true,
-                        message: format!("launched app {app}"),
-                        human_takeover: false,
-                    });
-                }
+        if cmd.kind == CommandKind::OpenApp {
+            if let Some(app) = &cmd.app_name {
+                let mut launch=std::process::Command::new("open");
+                if app.starts_with("https://"){launch.arg(app);}else{launch.args(["-a",app]);}
+                if mode==ExecutionMode::Background&&!app.starts_with("https://"){launch.arg("-g");}
+                let status = launch.status()
+                    .map_err(|e| DriverError::ActionFailed(format!("open -a failed: {e}")))?;
+                if !status.success() { return Err(DriverError::ActionFailed(format!("Could not launch {app}"))); }
+                return Ok(ActionOutcome { executed: true, message: format!("launched app {app}"), human_takeover: false });
             }
+        }
+
+        if mode == ExecutionMode::Background {
             if cmd.kind == CommandKind::Shell {
                 if let Some(shell_cmd) = &cmd.command {
                     let out = std::process::Command::new("sh")
@@ -197,14 +224,17 @@ impl OsDriver for MacosDriver {
                 }
             }
 
-            let pid = actual
-                .map(|t| t.pid)
+            let pid = target.map(|t|t.pid).or_else(||actual.map(|t|t.pid))
                 .ok_or_else(|| DriverError::ActionFailed("no active app for Background AX".into()))?;
             return ax::execute_background_ax(pid, cmd);
         }
 
         let resolved_xy = if let (Some(x), Some(y)) = (cmd.x, cmd.y) {
-            Some((x, y))
+            if cmd.target_tag.is_none() {
+                if let Some((width, height, frame_width, frame_height)) = *self.last_screen_dims.lock().unwrap() {
+                    Some((x * f64::from(width) / f64::from(frame_width), y * f64::from(height) / f64::from(frame_height)))
+                } else { Some((x, y)) }
+            } else { Some((x, y)) }
         } else if let Some(tag) = &cmd.target_tag {
             let guard = self.latest_elements.lock().unwrap();
             guard
@@ -233,6 +263,10 @@ impl OsDriver for MacosDriver {
 
 #[cfg(not(target_os = "macos"))]
 impl OsDriver for MacosDriver {
+    fn reset_capture(&self) {
+        *self.pipeline.lock().unwrap() = CapturePipeline::new();
+    }
+
     fn capture_perception(
         &self,
         _scope: PerceptionScope,

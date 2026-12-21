@@ -346,6 +346,14 @@ mod imp {
             _ => {}
         }
 
+        if matches!(cmd.kind, CommandKind::Key | CommandKind::Hotkey | CommandKind::Scroll) {
+            let items = collect_ax_nodes(pid)?;
+            if cmd.kind != CommandKind::Scroll && !items.iter().any(|(element, _)| element.focused) {
+                return Err(DriverError::ActionFailed("No safe focused accessibility control; select the target first.".into()));
+            }
+            return super::super::input::execute_background_cgevent(pid, cmd);
+        }
+
         let items = collect_ax_nodes(pid)?;
         let target_node = if let Some(tag) = &cmd.target_tag {
             items

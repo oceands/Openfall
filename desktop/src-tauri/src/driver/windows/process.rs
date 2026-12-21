@@ -19,7 +19,8 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
     };
 
     type CachedWindow = (isize, PrivateTarget, String, bool);
@@ -213,6 +214,14 @@ mod imp {
         BOOL(1)
     }
 
+    unsafe extern "system" fn enum_all_visible_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = &mut *(lparam.0 as *mut Vec<HWND>);
+        if IsWindowVisible(hwnd).as_bool() {
+            list.push(hwnd);
+        }
+        BOOL(1)
+    }
+
     fn collect_visible_hwnds() -> Vec<HWND> {
         let mut hwnds: Vec<HWND> = Vec::new();
         unsafe {
@@ -220,6 +229,68 @@ mod imp {
             let _ = EnumWindows(Some(enum_visible_windows_proc), LPARAM(ptr));
         }
         hwnds
+    }
+
+    fn collect_top_level_windows() -> Vec<HWND> {
+        let mut hwnds: Vec<HWND> = Vec::new();
+        unsafe {
+            let ptr = &mut hwnds as *mut Vec<HWND> as isize;
+            let _ = EnumWindows(Some(enum_all_visible_windows_proc), LPARAM(ptr));
+        }
+        hwnds
+    }
+
+    pub fn focus_window_by_name(
+        query: &str,
+    ) -> Result<Option<(HWND, PrivateTarget, String, bool)>, DriverError> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Ok(None);
+        }
+
+        let mut title_match: Option<(HWND, PrivateTarget, String, bool)> = None;
+        let mut proc_match: Option<(HWND, PrivateTarget, String, bool)> = None;
+
+        for hwnd in collect_top_level_windows() {
+            let Ok(Some((_, target, title, elevated))) = inspect_hwnd(hwnd) else {
+                continue;
+            };
+            if is_own_process(target.pid) {
+                continue;
+            }
+            let app_base = target
+                .app_name
+                .trim_end_matches(".exe")
+                .to_ascii_lowercase();
+            let title_lc = title.to_ascii_lowercase();
+
+            if app_base == q {
+                proc_match = Some((hwnd, target, title, elevated));
+                break;
+            }
+            if proc_match.is_none()
+                && !app_base.is_empty()
+                && (app_base.contains(&q) || q.contains(&app_base))
+            {
+                proc_match = Some((hwnd, target, title, elevated));
+            } else if title_match.is_none() && !title_lc.is_empty() && title_lc.contains(&q) {
+                title_match = Some((hwnd, target, title, elevated));
+            }
+        }
+
+        let chosen = proc_match.or(title_match);
+        if let Some((hwnd, ref target, ref title, elevated)) = chosen {
+            let lock = LAST_NON_SELF_WINDOW.get_or_init(|| Mutex::new(None));
+            *lock.lock().unwrap() =
+                Some((hwnd.0 as isize, target.clone(), title.clone(), elevated));
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        Ok(chosen)
     }
 
     pub fn list_running_apps() -> Result<Vec<PrivateTarget>, DriverError> {

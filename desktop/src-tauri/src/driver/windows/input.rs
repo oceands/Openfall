@@ -421,23 +421,14 @@ mod imp {
             CommandKind::Say | CommandKind::Done | CommandKind::Abort => {}
             CommandKind::OpenApp => {
                 if let Some(app) = &cmd.app_name {
-                    std::process::Command::new("cmd")
-                        .args(["/C", "start", "", app])
-                        .spawn()
-                        .map_err(|e| DriverError::ActionFailed(format!("open_app failed: {e}")))?;
+                    crate::driver::windows::run_windows_open_app(app)?;
                 }
             }
             CommandKind::Shell => {
                 if let Some(shell_cmd) = &cmd.command {
-                    let out = std::process::Command::new("cmd")
-                        .args(["/C", shell_cmd])
-                        .output()
-                        .map_err(|e| DriverError::ActionFailed(format!("shell failed: {e}")))?;
-                    if !out.status.success() {
-                        return Err(DriverError::ActionFailed(format!(
-                            "shell exited with {:?}",
-                            out.status.code()
-                        )));
+                    let outcome = crate::driver::windows::run_windows_shell_command(shell_cmd)?;
+                    if !outcome.executed {
+                        return Err(DriverError::ActionFailed(outcome.message));
                     }
                 }
             }

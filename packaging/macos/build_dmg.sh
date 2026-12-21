@@ -21,6 +21,19 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ "${OPENFALL_LEGACY_BRAIN:-0}" != "1" ]]; then
+  cd "${DESKTOP_DIR}"
+  if [[ "${SKIP_FRONTEND_BUILD:-0}" != "1" ]]; then
+    npm ci
+  fi
+  native_args=(build --bundles app,dmg)
+  if [[ -n "${OPENFALL_MACOS_TARGET:-}" ]]; then
+    native_args+=(--target "${OPENFALL_MACOS_TARGET}")
+  fi
+  npm run tauri -- "${native_args[@]}"
+  exit 0
+fi
+
 for required in "${DESKTOP_DIR}" "${BRAIN_SRC_DIR}" "${PROTOCOL_SRC_FILE}"; do
   if [[ ! -e "${required}" ]]; then
     echo "[build_dmg] Error: Required path missing: ${required}" >&2

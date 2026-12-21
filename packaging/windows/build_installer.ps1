@@ -8,11 +8,27 @@ param(
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [string]$Bundles = "msi,nsis",
     [switch]$SkipFrontendBuild,
-    [switch]$SkipPythonVerify
+    [switch]$SkipPythonVerify,
+    [switch]$LegacyBrain
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if (-not $LegacyBrain) {
+    Push-Location (Join-Path $RepoRoot "desktop")
+    try {
+        if (-not $SkipFrontendBuild) {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+        }
+        npm run tauri -- build --bundles $Bundles
+        if ($LASTEXITCODE -ne 0) { throw "Native Openfall bundle failed" }
+    } finally {
+        Pop-Location
+    }
+    return
+}
 
 $stagingRoot = Join-Path $PSScriptRoot "staging"
 $resourcesRoot = Join-Path $stagingRoot "resources"

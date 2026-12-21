@@ -104,7 +104,7 @@ class BrainConfig:
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     telemetry_path: str | None = None
     confirm_timeout_sec: int = 30
-    max_plan_turns: int = 6
+    max_plan_turns: int = 10
     _session_token_override: str | None = field(default=None, init=False, repr=False, compare=False)
     _extra_ignored: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 

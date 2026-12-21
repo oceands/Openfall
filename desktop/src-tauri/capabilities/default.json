@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for Openfall assistant, overlay, onboarding, and settings windows",
-  "windows": ["hud", "overlay", "onboarding", "settings"],
+  "description": "Default capabilities for Openfall assistant, overlay, and onboarding windows",
+  "windows": ["hud", "overlay", "onboarding"],
   "permissions": [
     "core:default",
     "core:window:allow-set-ignore-cursor-events",
@@ -11,6 +11,8 @@
     "core:window:allow-close",
     "core:window:allow-set-focus",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
     "global-shortcut:allow-is-registered"

@@ -12,6 +12,7 @@ pub const KNOWN_SECRET_KEYS: &[&str] = &[
     "DEEPGRAM_API_KEY",
     "ELEVENLABS_API_KEY",
     "OPENFALL_MCP_TOKEN",
+    "OPENFALL_CUSTOM_API_KEY",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +247,7 @@ pub fn scrub_secrets_with_values(msg: &str, extra_values: &[&str]) -> String {
     for env_key in [
         "OPENFALL_SESSION_TOKEN",
         "OPENFALL_MCP_TOKEN",
+    "OPENFALL_CUSTOM_API_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",

@@ -25,11 +25,21 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppStateSnapshot {
     pub connected: bool,
+    #[serde(default)]
+    pub preferences: crate::preferences::DesktopPreferences,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub available_update: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub mode: ExecutionMode,
     pub drive_opt_in: bool,
     pub provider: String,
+    #[serde(default)]
+    pub custom_endpoint: Option<String>,
+    #[serde(default)]
+    pub native_engine: bool,
     pub model: String,
     pub decide_model: String,
     pub stt_backend: String,
@@ -79,10 +89,15 @@ impl Default for AppStateSnapshot {
     fn default() -> Self {
         Self {
             connected: false,
+            preferences: crate::preferences::DesktopPreferences::default(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            available_update: None,
             session_id: None,
             mode: ExecutionMode::Background,
             drive_opt_in: false,
             provider: "demo".to_string(),
+            custom_endpoint: None,
+            native_engine: false,
             model: "demo:scripted".to_string(),
             decide_model: "local".to_string(),
             stt_backend: "batch".to_string(),
@@ -203,6 +218,7 @@ pub struct OpenfallCore {
     pub driver: Arc<dyn OsDriver>,
     pub sink: Arc<dyn EventSink>,
     pub private_target: Mutex<Option<PrivateTarget>>,
+    pub background_target: Mutex<Option<PrivateTarget>>,
     pub latest_a11y: Mutex<HashMap<String, A11yElement>>,
     pub ws_tx: Mutex<Option<mpsc::UnboundedSender<OutboundWsMsg>>>,
     pub session_token: Mutex<Option<String>>,
@@ -216,6 +232,7 @@ impl OpenfallCore {
             driver,
             sink,
             private_target: Mutex::new(None),
+            background_target: Mutex::new(None),
             latest_a11y: Mutex::new(HashMap::new()),
             ws_tx: Mutex::new(None),
             session_token: Mutex::new(None),
@@ -487,7 +504,7 @@ impl OpenfallCore {
     }
 
     pub fn trigger_stop(&self, reason: StopReason, emergency: bool) -> Result<(), String> {
-        if emergency {
+        if emergency || self.state.lock().unwrap().native_engine {
             let _ = self.driver.release_all_held_keys();
             self.safety.lock().unwrap().clear_all_confirmations();
         }
@@ -766,7 +783,7 @@ impl OpenfallCore {
         Ok(())
     }
 
-    pub fn execute_action_command(&self, payload: ActionCommandPayload) {
+    pub fn execute_action_command(&self, payload: ActionCommandPayload) -> ActionResultPayload {
         let start = Instant::now();
         let active_mode = self.state.lock().unwrap().mode;
         let scope = self.state.lock().unwrap().perception_scope;
@@ -919,9 +936,11 @@ impl OpenfallCore {
                         };
                         self.emit_action_activity(&result, &activity_label);
                         let _ = self.send_envelope(MessageType::ActionResult, &result);
-                        return;
+                        return result;
                     }
                     bound
+                } else if active_mode == ExecutionMode::Background && self.state.lock().unwrap().native_engine {
+                    self.background_target.lock().unwrap().clone()
                 } else {
                     None
                 };
@@ -936,7 +955,7 @@ impl OpenfallCore {
                         ActionResultPayload {
                             action_id: payload.action_id,
                             task_id: Some(payload.task_id),
-                            ok: !outcome.human_takeover,
+                            ok: if self.state.lock().unwrap().native_engine { outcome.executed && !outcome.human_takeover } else { true },
                             executed: outcome.executed,
                             mode: active_mode,
                             message: outcome.message,
@@ -985,6 +1004,7 @@ impl OpenfallCore {
 
         self.emit_action_activity(&result_payload, &activity_label);
         let _ = self.send_envelope(MessageType::ActionResult, &result_payload);
+        result_payload
     }
 
     fn emit_action_activity(&self, result: &ActionResultPayload, label: &str) {

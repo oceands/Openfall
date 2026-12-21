@@ -83,6 +83,7 @@ mod imp {
         fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
         fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
         fn CGEventPost(tap: u32, event: CGEventRef);
+        fn CGEventPostToPid(pid: i32, event: CGEventRef);
         fn CGEventTapCreate(
             tap: u32,
             place: u32,
@@ -276,6 +277,8 @@ mod imp {
             "7" => Ok(26),
             "8" => Ok(28),
             "0" => Ok(29),
+            "=" => Ok(24),
+            "-" => Ok(27),
             "o" => Ok(31),
             "u" => Ok(32),
             "i" => Ok(34),
@@ -293,6 +296,44 @@ mod imp {
                 "unsupported macOS key: {other}"
             ))),
         }
+    }
+
+    pub fn execute_background_cgevent(pid: u32, cmd: &CommandAction) -> Result<ActionOutcome, DriverError> {
+        let post = |event: CGEventRef| -> Result<(), DriverError> {
+            if event.is_null() { return Err(DriverError::ActionFailed("Could not create targeted input event".into())); }
+            unsafe {
+                CGEventSetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA, OPENFALL_INPUT_TAG as i64);
+                CGEventPostToPid(pid as i32, event);
+                CFRelease(event as CFTypeRef);
+            }
+            Ok(())
+        };
+        unsafe {
+            if cmd.kind == CommandKind::Scroll {
+                let delta = -cmd.delta_y.unwrap_or(3).clamp(-100, 100) as i32;
+                post(CGEventCreateScrollWheelEvent(std::ptr::null(), K_CG_SCROLL_EVENT_UNIT_LINE, 1, delta))?;
+            } else {
+                let keys = if cmd.kind == CommandKind::Hotkey { cmd.keys.clone().unwrap_or_default() } else { vec![cmd.key.clone().unwrap_or_default()] };
+                let (key, modifiers) = keys.split_last().ok_or_else(|| DriverError::ActionFailed("Missing keyboard shortcut".into()))?;
+                let mut flags = 0;
+                for modifier in modifiers {
+                    flags |= match modifier.to_ascii_lowercase().as_str() {
+                        "ctrl" | "control" => K_CG_EVENT_FLAG_MASK_CONTROL,
+                        "shift" => K_CG_EVENT_FLAG_MASK_SHIFT,
+                        "alt" | "option" => K_CG_EVENT_FLAG_MASK_ALTERNATE,
+                        "cmd" | "command" | "meta" => K_CG_EVENT_FLAG_MASK_COMMAND,
+                        _ => return Err(DriverError::ActionFailed("Unsupported shortcut modifier".into())),
+                    };
+                }
+                let code = macos_keycode(key)?;
+                for down in [true, false] {
+                    let event = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
+                    if !event.is_null() { CGEventSetFlags(event, flags); }
+                    post(event)?;
+                }
+            }
+        }
+        Ok(ActionOutcome { executed: true, message: "Sent input to the target application".into(), human_takeover: false })
     }
 
     pub fn execute_drive_cgevent(

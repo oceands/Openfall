@@ -34,7 +34,12 @@ mod win_real_tests {
             .expect("real Windows screen capture should succeed");
         assert!(full.frame_meta.width > 0 && full.frame_meta.width <= 1920);
         assert!(full.frame_meta.height > 0);
-        assert!(full.a11y_tree.is_none());
+        if let Some(tree) = &full.a11y_tree {
+            for el in &tree.elements {
+                assert!(!el.is_password, "password elements must be excluded");
+                assert!(el.tag.starts_with('#'));
+            }
+        }
         let jpeg = full.jpeg_bytes.expect("first frame must produce JPEG bytes");
         assert!(jpeg.len() > 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8, "valid JPEG SOI header");
 

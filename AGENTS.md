@@ -1,30 +1,31 @@
 # AGENTS.md — Openfall Coding Agent Guide
 
-Openfall is an open-source, ultra-low-latency desktop voice + vision computer-use agent for **Windows** and **macOS**. It separates a thin native OS driver & compact Tauri v2 desktop assistant from a clean-room Python 3.11 AI Brain over a strict loopback WebSocket protocol.
+Openfall is an open-source, ultra-low-latency desktop voice + vision computer-use agent for **Windows** and **macOS**. The default runtime is a Rust-owned Tauri v2 desktop agent. The Python 3.11 Brain remains an opt-in development compatibility path over a strict loopback WebSocket protocol.
 
 ---
 
 ## Architecture Overview
 
-1. **Native Desktop Shell (`desktop/src-tauri/`, Rust + Tauri v2)**
-   - **OS Keyring Secrets (`src/keyring_store.rs`)**: Stores API keys exclusively in Windows Credential Manager / macOS Keychain (and `MemorySecretStore` in tests). Secrets are scrubbed from logs/errors (`scrub_secrets`), injected into the Brain child process environment, and hot-reloaded on secret save/delete (`BrainSupervisor::restart`).
+1. **Native Desktop Engine & Shell (`desktop/src-tauri/`, Rust + Tauri v2)**
+   - **Native Agent** (`agent.rs`, `model_provider.rs`, `native_speech.rs`, `native_storage.rs`): deterministic direct commands, bounded action batches with fresh target checks before dispatch, a persistent restricted Codex session per task, direct provider HTTP API and official account CLI adapters, local Whisper, credential storage and saved routines. React is the presentation layer.
+   - **OS Keyring Secrets (`src/keyring_store.rs`)**: Stores API keys exclusively in Windows Credential Manager / macOS Keychain (and `MemorySecretStore` in tests). Secrets are scrubbed from logs/errors (`scrub_secrets`), read by Rust provider clients. Legacy-only secret injection and hot reload is handled by `BrainSupervisor::restart`.
    - **Native Drivers (`src/driver/`)**:
-     - `driver/windows/`: Persistent DXGI Desktop Duplication + GDI `BitBlt` fallback (`capture.rs`), fail-closed `PrivateApp` pixel black-masking (`mask_rgba_outside_rects`), non-self process/window tracking + running-app picker (`process.rs`), Windows UI Automation + `PostMessageW` (`WM_LBUTTONDOWN`/`WM_CHAR`/`WM_KEYDOWN`/`WM_MOUSEWHEEL`) Background fallback (`uia.rs`), and tagged `SendInput` (`OPENFALL_INPUT_TAG`) with human-takeover yielding (`input.rs`).
+     - `driver/windows/`: Persistent DXGI Desktop Duplication + GDI `BitBlt` fallback (`capture.rs`), fail-closed `PrivateApp` pixel black-masking (`mask_rgba_outside_rects`), non-self process/window tracking + running-app picker (`process.rs`), task-bound Background windows with accessibility-only observation and Windows UI Automation + `PostMessageW` (`uia.rs`), and tagged `SendInput` (`OPENFALL_INPUT_TAG`) with human-takeover yielding (`input.rs`).
      - `driver/macos/`: ScreenCaptureKit (`SCScreenshotManager`) Objective-C shim (`sck_capture.m`, `capture.rs`) compiled via `build.rs`, `AXUIElement` tree walk & Background `AXPress` (`ax.rs`), `NSWorkspace`/`sysctl` identity (`process.rs`), and `CGEvent` Drive input (`input.rs`).
      - `driver/capture.rs`: Downscales screenshots, hashes frames (`frame_hash`), filters animated banners, and gates unchanged frames before JPEG encoding.
      - `driver/fake.rs`: Cross-platform deterministic mock `OsDriver` for E2E and safety tests.
    - **Safety Client (`src/safety_client.rs`)**: Defense-in-depth enforcement in Rust before any OS action executes: `Guide` refuses mutating actions, `Drive` requires explicit `drive_opt_in`, 30s single-use confirmation tokens fail closed, double-`Esc` emergency stop releases held keys and clears confirmations, and destructive shell commands are hard-blocked.
-   - **IPC & WebSocket Client (`src/ws_client.rs`, `src/lib.rs`)**: Manages the 4 Tauri windows (`hud`, `overlay`, `onboarding`, `settings`), loopback WS auth (`OPENFALL_SESSION_TOKEN`), binary audio/video frames, and 29 `#[tauri::command]` handlers.
+   - **IPC & WebSocket Client (`src/ws_client.rs`, `src/lib.rs`)**: Manages the 3 Tauri windows (`hud`, `overlay`, `onboarding`), loopback WS auth (`OPENFALL_SESSION_TOKEN`), binary audio/video frames, and 39 `#[tauri::command]` handlers.
 
 2. **Frontend UI (`desktop/src/`, React 18 + TypeScript + Zustand)**
    - **State Store (`src/useOpenfallStore.ts`)**: Single IPC bridge (`safeInvoke` + `openfall://*` event listeners) and 16 kHz mono PCM Web Audio worklet mic capture.
-   - **4 Windows**:
-     - `HudWindow.tsx`: Compact assistant panel with live action activity (`Ctrl+Space` PTT, voice/text toggle, mode controls `Dry-run`/`Background`/`Drive`/`Guide`, target/privacy scope).
+   - **3 Windows**:
+     - `HudWindow.tsx`: Floating command pill that expands into live action activity, settings, and mode controls (`Ctrl+Space` PTT, `Dry-run`/`Background`/`Drive`/`Guide`, target/privacy scope).
      - `OverlayWindow.tsx`: Click-through full-screen transparent overlay (`GuideCanvas.tsx` arrows/circles/highlights/cards, `AiCursor.tsx` animated companion, `ConfirmPill.tsx` 30s safety approval pill).
-     - `SettingsWindow.tsx`: Provider/model config, Ollama/LM Studio model auto-discovery, Private/Background target app selector, OS Keyring secrets, ONNX STT model manager, Routines + auto-suggested semantic routine proposals + per-app notes.
-     - `OnboardingWindow.tsx`: 6-step guided setup wizard with OS Keyring setup, local model scan, ONNX STT download, and macOS Accessibility / Screen Recording permission checks.
+     - `SettingsWindow.tsx`: Embedded assistant settings with account/API/local/custom server model connections, Private/Background target app selector, OS Keyring secrets, local Whisper model manager, routines and app notes.
+     - `OnboardingWindow.tsx`: Seven-step Canyon Ember setup with progress trail, microphone test, AI connection choices, local speech download, permission checks, shortcut practice, and an optional interactive demo.
 
-3. **Python AI Brain (`brain/src/openfall_brain/`)**
+3. **Optional legacy Python AI Brain (`brain/src/openfall_brain/`)**
    - **Protocol (`protocol.py`)**: Strict Draft 2020-12 JSON schema validation against `protocol/openfall-protocol.v1.json` plus 13-byte binary frame framing (`>BBBHII`).
    - **Server & Loop (`server/session.py`, `server/ws_server.py`)**: Loopback `ws://127.0.0.1` server running the latency pipeline:
      - **~1 ms Instant Grammar (`instant.py`)**: Zero-AI deterministic commands (`stop`, `mode`, `clear guide`, `run <routine>`, `again`/`repeat`, `press <key>`, `scroll`, tabs, zoom, back/forward, `type`, short `open <app>`, `click <a11y_label>`).
@@ -68,7 +69,7 @@ Openfall/
 │   ├── src/                          # HudWindow, OverlayWindow, OnboardingWindow, SettingsWindow, store
 │   └── src-tauri/
 │       ├── Cargo.toml / build.rs     # Links ScreenCaptureKit Objective-C shim on macOS
-│       ├── tauri.conf.json           # 4 windows + installer bundle config
+│       ├── tauri.conf.json           # 3 windows + installer bundle config
 │       ├── src/                      # lib.rs, brain_supervisor, ws_client, safety_client, keyring_store, protocol, driver/
 │       └── tests/                    # challenger_probes.rs, fake_driver_e2e.rs, protocol_tests.rs, safety_keyring_tests.rs, windows_e2e.rs
 ├── packaging/
@@ -76,18 +77,18 @@ Openfall/
 │   └── macos/                        # Entitlements, signing helper, & Tauri .app/.dmg builder
 └── .github/workflows/
     ├── ci.yml                        # Protocol, Python, Frontend, Rust Windows & macOS CI
-    └── release.yml                   # Manual/tag Windows (.msi/.exe) & macOS (.dmg) release builds
+    └── release.yml                   # Native Windows (.msi/.exe) and macOS (Intel/Apple Silicon .dmg) release builds
 ```
 
 ---
 
 ## Hard Invariants (Must Never Be Violated)
 
-1. **Zero Vendor LLM SDKs**: `brain/pyproject.toml` and `brain/tests/test_providers.py` forbid `openai`, `anthropic`, `google-genai`, `litellm`, `langchain`. Keep all LLM/STT/discovery adapters on `httpx` / `websockets`.
-2. **Loopback-Only Transport & Local Daemons**: Brain WS (`127.0.0.1` / `::1` / `localhost` only), MCP HTTP (`127.0.0.1` + bearer token), Ollama, LM Studio, and `whisper.cpp` must reject non-loopback URLs.
+1. **Zero Vendor LLM SDKs**: `brain/pyproject.toml` and `brain/tests/test_providers.py` forbid `openai`, `anthropic`, `google-genai`, `litellm`, `langchain`. Use native HTTP clients for API, STT, and discovery; official account CLIs may be used in restricted planning mode. Legacy Python uses `httpx` / `websockets`.
+2. **Loopback-Only Transport & Local Daemons**: Brain WS (`127.0.0.1` / `::1` / `localhost` only), MCP HTTP (`127.0.0.1` + bearer token), Ollama, LM Studio, and `whisper.cpp` must reject non-loopback URLs. The user-selected Custom Server provider permits explicit HTTPS endpoints or HTTP loopback/private IP addresses. Changing the endpoint invalidates its saved key.
 3. **Keyring-Only Secrets**: Never save API keys or tokens to disk prefs/JSON. All logs and notes pass through secret redaction.
 4. **Password Field Exclusion & Fail-Closed Privacy**: Never inspect/serialize/type into `IsPassword` / `AXSecureTextField` controls. `PrivateApp` mode must mask non-target pixels (`mask_rgba_outside_rects` on Windows; window-filter ScreenCaptureKit on macOS) and bind `(pid, start_time_ns)` strictly.
-5. **Dual-Layer Safety**: Both `SafetyPolicy` (Python) and `SafetyClient` (Rust) enforce `Guide` read-only mode, explicit `Drive` opt-in, 30s single-use confirmation pills, `DoubleEsc` emergency stop, and the destructive shell blocklist.
+5. **Dual-Layer Safety**: The native planner validates its proposed actions and `SafetyClient` enforces; the legacy `SafetyPolicy` (Python) must also enforce `Guide` read-only mode, explicit `Drive` opt-in, 30s single-use confirmation pills, `DoubleEsc` emergency stop, and the destructive shell blocklist.
 6. **Cross-Layer IPC Parity**: `desktop/src-tauri/tests/challenger_probes.rs` asserts exact command count/argument parity between `lib.rs` and `useOpenfallStore.ts`, and exact `openfall://*` event parity between Rust and TypeScript. Whenever adding/removing a Tauri command or event, update both sides and `challenger_probes.rs`.
 
 ---
