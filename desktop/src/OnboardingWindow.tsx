@@ -106,13 +106,12 @@ export const OnboardingWindow: React.FC = () => {
   const bodyRef = useRef<HTMLDivElement>(null);
   const finishedSetup = useRef(false);
   const provider = useOpenfallStore((s) => s.provider);
-  const native = useOpenfallStore((s) => s.native_engine);
   const onboardingCompleted = useOpenfallStore((s) => s.onboarding_completed);
   const permissions = useOpenfallStore((s) => s.permissions);
-  const models = useOpenfallStore((s) => s.onnxModelsInfo);
+  const models = useOpenfallStore((s) => s.speechModelsInfo);
   const checkPermissions = useOpenfallStore((s) => s.checkPermissions);
-  const listModels = useOpenfallStore((s) => s.listOnnxModels);
-  const downloadModel = useOpenfallStore((s) => s.downloadOnnxModel);
+  const listModels = useOpenfallStore((s) => s.listSpeechModels);
+  const downloadModel = useOpenfallStore((s) => s.downloadSpeechModel);
   const setConfig = useOpenfallStore((s) => s.setConfig);
   const complete = useOpenfallStore((s) => s.completeOnboarding);
   const setVoiceInputMode = useOpenfallStore((s) => s.setVoiceInputMode);
@@ -262,7 +261,7 @@ export const OnboardingWindow: React.FC = () => {
           <button className="btn-secondary" type="button" onClick={() => void testMic()} disabled={busy}>{testing ? "Finish test" : "Test microphone"}</button>
           <span className="field-hint" aria-live="polite">{testing ? 'Listening. Go ahead, say “Open Calculator”.' : heard ? "Microphone is picking up your voice." : "Try saying “Open Calculator”. This test stays on your device."}</span>
         </div>
-        {native && <div className="setup-row"><div><strong>Local speech recognition</strong><small>Whisper · about 78 MB</small></div><button type="button" className="btn-secondary" disabled={busy || modelInstalled} onClick={() => void installVoice()}>{modelInstalled ? "Installed" : busy ? "Please wait…" : "Download"}</button></div>}
+        <div className="setup-row"><div><strong>Local speech recognition</strong><small>Whisper · about 78 MB</small></div><button type="button" className="btn-secondary" disabled={busy || modelInstalled} onClick={() => void installVoice()}>{modelInstalled ? "Installed" : busy ? "Please wait…" : "Download"}</button></div>
       </>}
       {step === 2 && <><div className="setup-step-header"><h1>Choose your AI.</h1><p>Bring your own account, key, or local model. Connect whenever you like.</p></div><ConnectionPanel onConnected={() => setAiChosen(true)} onBusyChange={setBusy} /></>}
       {step === 3 && <><div className="setup-step-header"><h1>Give Openfall access.</h1><p>Enable access to your screen and controls so Openfall can understand and operate your apps.</p></div>

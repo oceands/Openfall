@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock, RwLock};
 
 pub const KEYRING_SERVICE: &str = "openfall";
@@ -9,9 +8,6 @@ pub const KNOWN_SECRET_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
-    "DEEPGRAM_API_KEY",
-    "ELEVENLABS_API_KEY",
-    "OPENFALL_MCP_TOKEN",
     "OPENFALL_CUSTOM_API_KEY",
 ];
 
@@ -38,22 +34,6 @@ pub trait SecretStore: Send + Sync {
     fn delete_secret(&self, key: &str) -> Result<(), KeyringError>;
     fn list_configured_keys(&self) -> Result<Vec<String>, KeyringError>;
 
-    /// Injects all configured secrets into a child process environment.
-    /// Secrets are passed solely via process env vars and never written to disk.
-    fn inject_env(&self, cmd: &mut Command) -> Result<usize, KeyringError> {
-        let keys = self.list_configured_keys()?;
-        let mut count = 0usize;
-        for key in keys {
-            if let Some(val) = self.get_secret(&key)? {
-                if !val.is_empty() {
-                    register_runtime_secret(&val);
-                    cmd.env(&key, &val);
-                    count += 1;
-                }
-            }
-        }
-        Ok(count)
-    }
 }
 
 pub fn validate_secret_key(key: &str) -> Result<(), KeyringError> {

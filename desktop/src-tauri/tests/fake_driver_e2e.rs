@@ -1,14 +1,9 @@
 use openfall_desktop_lib::driver::capture::{downscale_rgba, CapturePipeline};
 use openfall_desktop_lib::driver::fake::FakeDriver;
 use openfall_desktop_lib::driver::{DriverError, OsDriver, PrivateTarget};
-use openfall_desktop_lib::protocol::{
-    ActionCommandPayload, CommandAction, CommandKind, CursorState, Envelope, ExecutionMode,
-    MessageType, PerceptionScope, RiskCategory, SafetyConfirmRequestPayload, SessionAckPayload,
-    StopReason,
-};
-use openfall_desktop_lib::ws_client::{OpenfallCore, OutboundWsMsg, RecordingEventSink};
+use openfall_desktop_lib::protocol::{ActionCommandPayload, CommandAction, CommandKind, CursorState, ExecutionMode, PerceptionScope, RiskCategory, SafetyConfirmRequestPayload, StopReason};
+use openfall_desktop_lib::core::{OpenfallCore, RecordingEventSink};
 use std::sync::Arc;
-use tokio::sync::mpsc;
 
 #[test]
 fn test_capture_pipeline_downscale_change_gate_and_banner_filter() {
@@ -98,7 +93,6 @@ fn test_fake_driver_modes_private_target_and_password_exclusion() {
         delta_y: None,
         delta_x: None,
         app_name: None,
-        command: None,
         ms: None,
     };
     let dry = drv
@@ -133,60 +127,23 @@ fn test_openfall_core_e2e_confirm_action_and_emergency_stop() {
 
     let sink = Arc::new(RecordingEventSink::default());
     let core = Arc::new(OpenfallCore::new(drv.clone(), sink.clone()));
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    *core.ws_tx.lock().unwrap() = Some(tx);
-
-    // 1. Ack from Brain
-    let ack_env = Envelope::new(
-        MessageType::SessionAck,
-        Some("sess-1".into()),
-        None,
-        &SessionAckPayload {
-            session_id: "sess-1".into(),
-            server_version: "0.1.0".into(),
-            mode: ExecutionMode::Background,
-            privacy_label: "Screen -> demo".into(),
-            providers_available: vec!["demo".into()],
-            onnx_models: vec!["parakeet:v3".into()],
-        },
-    )
-    .unwrap();
-    core.handle_inbound_json(&ack_env.to_json_string().unwrap())
-        .unwrap();
     assert!(core.state.lock().unwrap().connected);
 
     // 2. Capture perception & verify elevated admin warning propagates
-    core.capture_and_send_perception().unwrap();
+    core.publish_snapshot(&drv.capture_perception(PerceptionScope::FullscreenPixels, None).unwrap());
     assert!(core.state.lock().unwrap().is_elevated_admin_warning);
 
-    // 3. Confirm request -> respond_confirm(approved=true) -> action.command executes once
-    let req_env = Envelope::new(
-        MessageType::SafetyConfirmRequest,
-        Some("sess-1".into()),
-        None,
-        &SafetyConfirmRequestPayload {
-            confirm_id: "c-100".into(),
-            task_id: "t-1".into(),
-            action_id: "a-1".into(),
-            risk_category: RiskCategory::Email,
-            summary: "Send email".into(),
-            command_preview: "CLICK #1".into(),
-            timeout_sec: 30,
-        },
-    )
-    .unwrap();
-    core.handle_inbound_json(&req_env.to_json_string().unwrap())
-        .unwrap();
+    // Register and resolve an approval directly in native state.
+    core.safety.lock().unwrap().register_confirm_request(SafetyConfirmRequestPayload {
+        confirm_id: "c-100".into(), task_id: "t-1".into(), action_id: "a-1".into(),
+        risk_category: RiskCategory::Email, summary: "Send email".into(),
+        command_preview: "CLICK #1".into(), timeout_sec: 30,
+    });
+    core.state.lock().unwrap().active_confirm_id = Some("c-100".into());
     core.respond_confirm("c-100".into(), true, None).unwrap();
-
-    let cmd_env = Envelope::new(
-        MessageType::ActionCommand,
-        Some("sess-1".into()),
-        None,
-        &ActionCommandPayload {
-            action_id: "a-1".into(),
-            task_id: "t-1".into(),
-            command: CommandAction {
+    let result = core.execute_action_command(ActionCommandPayload {
+        action_id: "a-1".into(), task_id: "t-1".into(),
+        command: CommandAction {
                 kind: CommandKind::Click,
                 target_tag: Some("#1".into()),
                 x: None,
@@ -197,7 +154,6 @@ fn test_openfall_core_e2e_confirm_action_and_emergency_stop() {
                 delta_y: None,
                 delta_x: None,
                 app_name: None,
-                command: None,
                 ms: None,
             },
             mode: ExecutionMode::Background,
@@ -206,33 +162,15 @@ fn test_openfall_core_e2e_confirm_action_and_emergency_stop() {
             target_tag: Some("#1".into()),
             target_bounds: None,
             narration: None,
-        },
-    )
-    .unwrap();
-    core.handle_inbound_json(&cmd_env.to_json_string().unwrap())
-        .unwrap();
+    });
+    assert!(result.ok && result.executed);
     assert_eq!(drv.executed_actions().len(), 1);
 
-    // 4. Emergency double-Esc stop releases held keys and emits session.stop(emergency=true)
+    // Emergency stop releases held keys and clears the task.
     core.trigger_stop(StopReason::DoubleEsc, true).unwrap();
     assert!(drv.held_keys().is_empty());
     assert_eq!(core.state.lock().unwrap().cursor.state, CursorState::Idle);
-
-    let mut saw_stop = false;
-    while let Ok(msg) = rx.try_recv() {
-        if let OutboundWsMsg::Text(txt) = msg {
-            if txt.contains("\"type\":\"session.stop\"") && txt.contains("\"emergency\":true") {
-                saw_stop = true;
-            }
-        }
-    }
-    assert!(saw_stop, "expected emergency session.stop outbound message");
-
     let recorded = sink.events.lock().unwrap();
-    assert!(recorded.iter().any(|(name, _)| name == "openfall://ack"));
-    assert!(recorded
-        .iter()
-        .any(|(name, _)| name == "openfall://confirm_request"));
     let activity: Vec<_> = recorded
         .iter()
         .filter(|(name, payload)| name == "openfall://action_activity" && payload["action_id"] == "a-1")

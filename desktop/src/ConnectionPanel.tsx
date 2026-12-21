@@ -63,7 +63,7 @@ export const ConnectionPanel: React.FC<{ onConnected?: () => void; onBusyChange?
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
   useEffect(() => { void s.listSecrets().catch(() => {}); }, [s.listSecrets]);
   useEffect(() => {
-    if (initialProvider || existingChecked.current || !s.initialized || !s.native_engine || s.provider === "demo" || provider !== s.provider) return;
+    if (initialProvider || existingChecked.current || !s.initialized || s.provider === "demo" || provider !== s.provider) return;
     let alive = true;
     const timer=window.setTimeout(()=>{
       existingChecked.current = true;
@@ -77,7 +77,7 @@ export const ConnectionPanel: React.FC<{ onConnected?: () => void; onBusyChange?
     }).catch(error=>{if(alive){setStage("error");setMessage(String(error));}}).finally(()=>{if(alive)setBusy(false)});
     },0);
     return ()=>{alive=false;window.clearTimeout(timer)};
-  }, [initialProvider,s.initialized,s.native_engine,s.provider,s.custom_endpoint,provider,s.testConnection]);
+  }, [initialProvider,s.initialized,s.provider,s.custom_endpoint,provider,s.testConnection]);
 
   const connect = async (which: string, signIn = false, proposedModel?: string) => {
     existingChecked.current = true;

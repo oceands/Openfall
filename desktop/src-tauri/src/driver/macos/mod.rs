@@ -181,7 +181,7 @@ impl OsDriver for MacosDriver {
         if mode == ExecutionMode::Guide
             && !matches!(
                 cmd.kind,
-                CommandKind::Wait | CommandKind::Say | CommandKind::Done | CommandKind::Abort
+                CommandKind::Wait
             )
         {
             return Err(DriverError::UnsupportedMode(
@@ -210,20 +210,6 @@ impl OsDriver for MacosDriver {
         }
 
         if mode == ExecutionMode::Background {
-            if cmd.kind == CommandKind::Shell {
-                if let Some(shell_cmd) = &cmd.command {
-                    let out = std::process::Command::new("sh")
-                        .args(["-c", shell_cmd])
-                        .output()
-                        .map_err(|e| DriverError::ActionFailed(format!("sh -c failed: {e}")))?;
-                    return Ok(ActionOutcome {
-                        executed: out.status.success(),
-                        message: format!("shell exit {:?}", out.status.code()),
-                        human_takeover: false,
-                    });
-                }
-            }
-
             let pid = target.map(|t|t.pid).or_else(||actual.map(|t|t.pid))
                 .ok_or_else(|| DriverError::ActionFailed("no active app for Background AX".into()))?;
             return ax::execute_background_ax(pid, cmd);

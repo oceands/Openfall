@@ -8,7 +8,7 @@ use crate::protocol::{
     VoiceState,
 };
 use crate::safety_client::detect_client_risk_category;
-use crate::ws_client::{AppStateSnapshot, OpenfallCore};
+use crate::core::{AppStateSnapshot, OpenfallCore};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -168,10 +168,10 @@ impl NativeAgent {
         }
         if success {
             self.core.sink.emit_json(
-                "openfall://speech_say",
-                json!({"text":scrub_secrets(&label),"interrupt":false}),
+                "openfall://reply",
+                json!({"text":scrub_secrets(&label)}),
             );
-            self.core.sink.emit_json("openfall://telemetry", json!({"task_id":id,"turn_id":Uuid::new_v4().to_string(),"clocks":{"t_audio_capture_ms":0,"t_stt_ms":0,"t_perception_ms":0,"t_decide_ms":0,"t_plan_first_line_ms":0,"t_exec_ms":0,"t_total_ms":started.elapsed().as_secs_f64()*1000.0}}));
+            self.core.sink.emit_json("openfall://telemetry", json!({"task_id":id,"turn_id":Uuid::new_v4().to_string(),"duration_ms":started.elapsed().as_secs_f64()*1000.0}));
         } else {
             self.core.emit_error(if label == AI_REQUIRED { "ai_required" } else { "task_error" }, &label, false);
         }
@@ -255,12 +255,12 @@ impl NativeAgent {
     }
 
     pub fn voice_state(self: &Arc<Self>, state: VoiceState) -> Result<(), String> {
-        if matches!(state, VoiceState::PttStart | VoiceState::LiveStart) {
+        if matches!(state, VoiceState::PttStart) {
             self.voice_generation.fetch_add(1, Ordering::Relaxed);
             self.audio.lock().unwrap().clear();
         }
         self.core.set_voice_state(state)?;
-        if matches!(state, VoiceState::PttStop | VoiceState::LiveStop) {
+        if matches!(state, VoiceState::PttStop) {
             let pcm = std::mem::take(&mut *self.audio.lock().unwrap());
             let (backend, language) = {
                 let state = self.core.state.lock().unwrap();
@@ -299,7 +299,7 @@ impl NativeAgent {
         Ok(())
     }
 
-    pub fn audio_chunk(&self, pcm: &[u8], rms: f64, seq: u32) -> Result<(), String> {
+    pub fn audio_chunk(&self, pcm: &[u8], rms: f64) -> Result<(), String> {
         if self.core.state.lock().unwrap().ptt_active {
             let mut data = self.audio.lock().unwrap();
             if data.len() + pcm.len() > MAX_AUDIO_BYTES {
@@ -307,7 +307,8 @@ impl NativeAgent {
             }
             data.extend_from_slice(pcm);
         }
-        self.core.send_audio_chunk(pcm, rms, seq)
+        self.core.emit_audio_level(rms);
+        Ok(())
     }
 
     async fn observe(&self, id: &str) -> Result<PerceptionSnapshot, String> {
@@ -319,11 +320,7 @@ impl NativeAgent {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let observation = capture_task_observation(&core, false)?;
-            if observation.a11y_tree.is_none() {
-                core.latest_a11y.lock().unwrap().clear();
-                core.state.lock().unwrap().a11y_elements.clear();
-            }
-            core.publish_snapshot(observation.clone())?;
+            core.publish_snapshot(&observation);
             Ok(observation)
         })
         .await
@@ -644,7 +641,7 @@ impl NativeAgent {
         }).or_else(|| {
             let action=label.to_ascii_lowercase();
             if action.contains("send message")||action.contains("send email")||action.contains("submit order"){return Some(RiskCategory::Messaging);}
-            (ask_before == crate::preferences::AskBefore::EveryAction && crate::safety_client::is_mutating_command(command.kind)).then_some(RiskCategory::LiveTool)
+            (ask_before == crate::preferences::AskBefore::EveryAction && crate::safety_client::is_mutating_command(command.kind)).then_some(RiskCategory::Action)
         });
         let confirm_id = if mode != ExecutionMode::DryRun && mode != ExecutionMode::Guide {
             if let Some(category) = risk {
@@ -699,7 +696,7 @@ impl NativeAgent {
                         }
                     }
                 }
-                core.publish_snapshot(current.clone())?;
+                core.publish_snapshot(&current);
                 Ok(current)
             })
             .await
@@ -965,7 +962,6 @@ fn blank(kind: CommandKind) -> CommandAction {
         delta_y: None,
         delta_x: None,
         app_name: None,
-        command: None,
         ms: None,
     }
 }
@@ -976,7 +972,10 @@ fn instant_command(goal: &str) -> Option<(CommandAction, String)> {
         .trim_end_matches(['.', '!', '?'])
         .to_ascii_lowercase();
     let mut command;
-    if let Some(app) = lowered.strip_prefix("open ") {
+    let open_request = lowered.strip_prefix("please ").unwrap_or(&lowered);
+    if let Some(app) = open_request.strip_prefix("open up ").or_else(|| open_request.strip_prefix("open ")) {
+        let app = app.strip_suffix(" please").unwrap_or(app);
+        let app = app.strip_prefix("the ").or_else(|| app.strip_prefix("a ")).unwrap_or(app).trim();
         let app = match app {
             "calculator" | "calc" => "Calculator",
             "notepad" | "textedit" => {
@@ -1175,12 +1174,6 @@ fn validate_command(
     if mode == ExecutionMode::Guide {
         return Err("Guide mode is read-only.".into());
     }
-    if matches!(
-        command.kind,
-        CommandKind::Shell | CommandKind::Abort | CommandKind::Done | CommandKind::Say
-    ) {
-        return Err("The proposed action is not available to the desktop agent.".into());
-    }
     if let Some(tag) = command.target_tag.as_deref() {
         if !observed
             .and_then(|s| element_for(s, Some(tag)))
@@ -1295,7 +1288,7 @@ fn independent_risk(
         return Some(RiskCategory::Payment);
     }
     if command.target_tag.is_none() && command.x.is_some() {
-        return Some(RiskCategory::LiveTool);
+        return Some(RiskCategory::Action);
     }
     let app = snapshot
         .and_then(|s| s.frame_meta.app_name.as_deref())
@@ -1312,7 +1305,7 @@ fn independent_risk(
         return Some(RiskCategory::Messaging);
     }
     if requested {
-        Some(RiskCategory::LiveTool)
+        Some(RiskCategory::Action)
     } else {
         None
     }
@@ -1336,7 +1329,7 @@ fn observation_prompt(
     let mut elements = Vec::<Value>::new();
     if let Some(tree) = snapshot.a11y_tree.as_ref() {
         for el in tree.elements.iter().filter(|e| !e.is_password).take(140) {
-            elements.push(json!({"tag":el.tag,"role":el.role,"name":scrub_secrets(&el.name),"bounds":el.bounds,"enabled":el.enabled,"focused":el.focused}));
+            elements.push(json!({"tag":el.tag,"role":el.role,"name":scrub_secrets(&el.name),"value":el.value.as_ref().map(|value|scrub_secrets(value).chars().take(2000).collect::<String>()),"bounds":el.bounds,"enabled":el.enabled,"focused":el.focused,"patterns":el.patterns}));
         }
     }
     let notes = snapshot
@@ -1346,7 +1339,7 @@ fn observation_prompt(
         .and_then(|name| crate::native_storage::get_notes(name).ok())
         .map(|n| n.notes)
         .unwrap_or_default();
-    json!({"goal":goal,"user_instructions":state.preferences.instructions,"os":std::env::consts::OS,"mode":state.mode,"scope":state.perception_scope,"application":snapshot.frame_meta.app_name,"screen":{"width":snapshot.frame_meta.width,"height":snapshot.frame_meta.height},"accessible_elements":elements,"recent_actions":history,"app_notes":notes}).to_string()
+    json!({"goal":goal,"user_instructions":state.preferences.instructions,"os":std::env::consts::OS,"mode":state.mode,"scope":state.perception_scope,"application":snapshot.frame_meta.app_name,"window_title":snapshot.a11y_tree.as_ref().map(|tree|scrub_secrets(&tree.window_title)),"screen":{"width":snapshot.frame_meta.width,"height":snapshot.frame_meta.height},"accessible_elements":elements,"recent_actions":history,"app_notes":notes}).to_string()
 }
 
 #[cfg(test)]
@@ -1354,7 +1347,7 @@ mod tests {
     use super::*;
     use crate::driver::fake::FakeDriver;
     use crate::keyring_store::MemorySecretStore;
-    use crate::ws_client::RecordingEventSink;
+    use crate::core::RecordingEventSink;
 
     fn setup(mode: ExecutionMode) -> (NativeAgent, Arc<FakeDriver>) {
         let driver = Arc::new(FakeDriver::new());
@@ -1364,7 +1357,6 @@ mod tests {
         ));
         {
             let mut state = core.state.lock().unwrap();
-            state.native_engine = true;
             state.mode = mode;
             state.provider = "demo".into();
             state.active_task_id = Some("test-task".into());
@@ -1452,9 +1444,7 @@ mod tests {
 
     #[test]
     fn planner_refuses_shell_and_unobserved_pixel_clicks() {
-        let mut command = blank(CommandKind::Shell);
-        command.command = Some("echo blocked".into());
-        assert!(validate_command(&command, ExecutionMode::Background, None).is_err());
+        assert!(parse_plan(r#"{"kind":"action","command":{"kind":"shell","command":"echo blocked"},"label":"Shell"}"#).is_err());
         let mut command = blank(CommandKind::Click);
         command.x = Some(100.0);
         command.y = Some(100.0);
@@ -1468,6 +1458,10 @@ mod tests {
         assert_eq!(actions.len(),2);
         assert!(validate_command(&actions[0].command,ExecutionMode::Background,None).is_ok());
         let mut bad=actions[0].command.clone();bad.app_name=Some("javascript:alert(1)".into());assert!(validate_command(&bad,ExecutionMode::Background,None).is_err());
+        for phrase in ["Open Calculator", "Open the calculator.", "Open up a calculator", "Please open calculator please"] {
+            let (action, _) = instant_command(phrase).expect("natural direct command");
+            assert_eq!(action.app_name.as_deref(), Some("Calculator"));
+        }
         assert!(crate::driver::app_identity_matches("Google Chrome","chrome"));
         assert!(!crate::driver::app_identity_matches("Google Chrome","msedge"));
     }

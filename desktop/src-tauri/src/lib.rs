@@ -1,4 +1,3 @@
-pub mod brain_supervisor;
 pub mod agent;
 pub mod model_provider;
 pub mod native_storage;
@@ -10,10 +9,9 @@ pub mod driver;
 pub mod keyring_store;
 pub mod protocol;
 pub mod safety_client;
-pub mod ws_client;
+pub mod core;
 
 use base64::Engine;
-use brain_supervisor::{run_brain_cli_json_with_store, BrainLaunchConfig, BrainSupervisor};
 use driver::create_platform_driver;
 use keyring_store::{scrub_secrets, OsKeyringStore, SecretStore};
 use protocol::{
@@ -30,7 +28,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-use ws_client::{spawn_ws_client, AppStateSnapshot, EventSink, OpenfallCore};
+use crate::core::{AppStateSnapshot, EventSink, OpenfallCore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogicalRect {
@@ -58,7 +56,7 @@ pub struct PermissionStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OnnxModelInfo {
+pub struct SpeechModelInfo {
     pub key: String,
     #[serde(default)]
     pub repo_id: String,
@@ -96,13 +94,10 @@ pub struct AppNote {
 struct DesktopNonSecretPrefs {
     onboarding_completed: bool,
     drive_opt_in: bool,
-    tts_enabled: bool,
-    live_mode: bool,
     provider: Option<String>,
     #[serde(default)]
     custom_endpoint: Option<String>,
     model: Option<String>,
-    decide_model: Option<String>,
     stt_backend: Option<String>,
     perception_scope: Option<PerceptionScope>,
     #[serde(default)]
@@ -140,12 +135,9 @@ fn save_non_secret_prefs(state: &AppStateSnapshot) {
     let prefs = DesktopNonSecretPrefs {
         onboarding_completed: state.onboarding_completed,
         drive_opt_in: state.drive_opt_in,
-        tts_enabled: state.tts_enabled,
-        live_mode: state.live_mode,
         provider: Some(state.provider.clone()),
         custom_endpoint: state.custom_endpoint.clone(),
         model: Some(state.model.clone()),
-        decide_model: Some(state.decide_model.clone()),
         stt_backend: Some(state.stt_backend.clone()),
         perception_scope: Some(state.perception_scope),
         preferences: state.preferences.clone(),
@@ -170,9 +162,8 @@ impl EventSink for TauriEventSink {
 
 pub struct ManagedApp {
     pub core: Arc<OpenfallCore>,
-    pub native: Option<Arc<agent::NativeAgent>>,
+    pub native: Arc<agent::NativeAgent>,
     pub secrets: Arc<dyn SecretStore>,
-    pub supervisor: Arc<BrainSupervisor>,
     pub confirm_pill_bounds: Mutex<Option<LogicalRect>>,
     pub overlay_ignoring_cursor: AtomicBool,
     pub ptt_active: AtomicBool,
@@ -275,36 +266,32 @@ fn handle_ptt_release(managed: &ManagedApp) {
 }
 
 impl ManagedApp {
-    fn user_text(&self, text: String, task_id: Option<String>) -> Result<(), String> {
-        if let Some(native) = &self.native { native.send_text(text) }
-        else { self.core.send_user_text(text, task_id) }
+    fn user_text(&self, text: String) -> Result<(), String> {
+        self.native.send_text(text)
     }
 
     fn voice_state(&self, state: VoiceState) -> Result<(), String> {
-        if matches!(state, VoiceState::PttStart | VoiceState::LiveStart) {
+        if state == VoiceState::PttStart {
             *self.voice_endpoint.lock().unwrap() = voice_endpoint::VoiceEndpoint::default();
         }
-        if let Some(native) = &self.native { native.voice_state(state) }
-        else { self.core.set_voice_state(state) }
+        self.native.voice_state(state)
     }
 
-    fn audio_chunk(&self, bytes: &[u8], rms: f64, seq: u32) -> Result<(), String> {
-        if let Some(native) = &self.native {
-            native.audio_chunk(bytes, rms, seq)?;
-            if self.ptt_active.load(Ordering::SeqCst) && !bytes.is_empty() {
-                let endpoint = self.voice_endpoint.lock().unwrap().observe(rms, bytes.len() / 2);
-                if endpoint != voice_endpoint::Endpoint::Listening && self.ptt_active.swap(false, Ordering::SeqCst) {
-                    self.ptt_latched.store(false, Ordering::SeqCst);
-                    *self.ptt_press_at.lock().unwrap() = None;
-                    if endpoint == voice_endpoint::Endpoint::Complete { self.voice_state(VoiceState::PttStop)?; }
-                    else {
-                        self.core.trigger_stop(StopReason::UserCancel, true)?;
-                        self.core.emit_error("speech_empty", "I didn't hear a request. Tap the microphone and try again.", false);
-                    }
+    fn audio_chunk(&self, bytes: &[u8], rms: f64) -> Result<(), String> {
+        self.native.audio_chunk(bytes, rms)?;
+        if self.ptt_active.load(Ordering::SeqCst) && !bytes.is_empty() {
+            let endpoint = self.voice_endpoint.lock().unwrap().observe(rms, bytes.len() / 2);
+            if endpoint != voice_endpoint::Endpoint::Listening && self.ptt_active.swap(false, Ordering::SeqCst) {
+                self.ptt_latched.store(false, Ordering::SeqCst);
+                *self.ptt_press_at.lock().unwrap() = None;
+                if endpoint == voice_endpoint::Endpoint::Complete { self.voice_state(VoiceState::PttStop)?; }
+                else {
+                    self.core.trigger_stop(StopReason::UserCancel, true)?;
+                    self.core.emit_error("speech_empty", "I didn't hear a request. Tap the microphone and try again.", false);
                 }
             }
-            Ok(())
-        } else { self.core.send_audio_chunk(bytes, rms, seq) }
+        }
+        Ok(())
     }
 
     fn refresh_configured_secrets(&self) {
@@ -430,7 +417,7 @@ fn set_mode(
     mode: ExecutionMode,
     drive_opt_in: Option<bool>,
 ) -> Result<(), String> {
-    if state.native.is_some() && state.core.state.lock().unwrap().mode != mode {
+    if state.core.state.lock().unwrap().mode != mode {
         state.core.trigger_stop(StopReason::UserCancel, true)?;
     }
     state.core.set_mode(mode, drive_opt_in)?;
@@ -443,33 +430,31 @@ fn set_mode(
 fn send_user_text(
     state: State<'_, Arc<ManagedApp>>,
     text: String,
-    task_id: Option<String>,
 ) -> Result<(), String> {
-    state.user_text(text, task_id)
+    state.user_text(text)
 }
 
 #[tauri::command]
 fn resume_task(state: State<'_, Arc<ManagedApp>>) -> Result<(), String> {
-    state.native.as_ref().ok_or("Resume requires the native agent.")?.resume_task()
+    state.native.resume_task()
 }
 
 #[tauri::command]
 fn set_voice_state(managed: State<'_, Arc<ManagedApp>>, state: VoiceState) -> Result<(), String> {
-    if matches!(state, VoiceState::PttStart | VoiceState::LiveStart) && !managed.core.state.lock().unwrap().preferences.voice_enabled {
+    if matches!(state, VoiceState::PttStart) && !managed.core.state.lock().unwrap().preferences.voice_enabled {
         return Err("Voice is turned off in Settings.".into());
     }
     match state {
-        VoiceState::PttStart | VoiceState::LiveStart => {
+        VoiceState::PttStart => {
             managed.ptt_active.store(true, Ordering::SeqCst);
             managed.ptt_latched.store(true, Ordering::SeqCst);
             *managed.ptt_press_at.lock().unwrap() = Some(std::time::Instant::now());
         }
-        VoiceState::PttStop | VoiceState::LiveStop => {
+        VoiceState::PttStop => {
             if !managed.ptt_active.swap(false, Ordering::SeqCst) { return Ok(()); }
             managed.ptt_latched.store(false, Ordering::SeqCst);
             *managed.ptt_press_at.lock().unwrap() = None;
         }
-        _ => {}
     }
     managed.voice_state(state)
 }
@@ -479,12 +464,11 @@ fn send_audio_chunk(
     state: State<'_, Arc<ManagedApp>>,
     pcm_b64: String,
     rms: f64,
-    seq: u32,
 ) -> Result<(), String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(pcm_b64.as_bytes())
         .map_err(|e| format!("invalid base64 audio chunk: {e}"))?;
-    state.audio_chunk(&bytes, rms, seq)
+    state.audio_chunk(&bytes, rms)
 }
 
 #[tauri::command]
@@ -516,20 +500,12 @@ fn set_config(
     provider: Option<String>,
     model: Option<String>,
     custom_endpoint: Option<String>,
-    decide_model: Option<String>,
     stt_backend: Option<String>,
-    tts_enabled: Option<bool>,
     perception_scope: Option<PerceptionScope>,
-    live_mode: Option<bool>,
     drive_opt_in: Option<bool>,
 ) -> Result<(), String> {
-    if state.native.is_some() {
-        if live_mode == Some(true) || tts_enabled == Some(true) {
-            return Err("Live audio and spoken replies are available in the legacy engine only.".into());
-        }
-        if provider.is_some() || model.is_some() || custom_endpoint.is_some() || perception_scope.is_some() {
-            state.core.trigger_stop(StopReason::UserCancel, true)?;
-        }
+    if provider.is_some() || model.is_some() || custom_endpoint.is_some() || perception_scope.is_some() {
+        state.core.trigger_stop(StopReason::UserCancel, true)?;
     }
     if let Some(endpoint) = custom_endpoint {
         let endpoint = if endpoint.trim().is_empty() { None } else { Some(model_provider::validate_custom_endpoint(&endpoint)?) };
@@ -543,12 +519,10 @@ fn set_config(
     let cfg = SessionSetConfigPayload {
         provider,
         model,
-        decide_model,
         stt_backend,
-        tts_enabled,
         perception_scope,
     };
-    state.core.set_config(cfg, live_mode, drive_opt_in)?;
+    state.core.set_config(cfg, drive_opt_in)?;
     state.refresh_configured_secrets();
     let snap = state.core.state.lock().unwrap().clone();
     save_non_secret_prefs(&snap);
@@ -566,9 +540,6 @@ fn save_secret(
         .set_secret(&key_name, &value)
         .map_err(|e| scrub_secrets(&e.to_string()))?;
     state.refresh_configured_secrets();
-    if state.native.is_none() && std::env::var("OPENFALL_NO_SPAWN_BRAIN").as_deref() != Ok("1") {
-        let _ = state.supervisor.restart(state.secrets.as_ref());
-    }
     Ok(())
 }
 
@@ -579,9 +550,6 @@ fn delete_secret(state: State<'_, Arc<ManagedApp>>, key_name: String) -> Result<
         .delete_secret(&key_name)
         .map_err(|e| scrub_secrets(&e.to_string()))?;
     state.refresh_configured_secrets();
-    if state.native.is_none() && std::env::var("OPENFALL_NO_SPAWN_BRAIN").as_deref() != Ok("1") {
-        let _ = state.supervisor.restart(state.secrets.as_ref());
-    }
     Ok(())
 }
 
@@ -625,130 +593,39 @@ fn set_confirm_pill_bounds(
     Ok(())
 }
 
-fn parse_onnx_list(val: Value) -> Result<Vec<OnnxModelInfo>, String> {
-    if val.is_array() {
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    } else if let Some(arr) = val.get("models").cloned() {
-        serde_json::from_value(arr).map_err(|e| e.to_string())
-    } else {
-        Err("unexpected onnx list JSON structure".to_string())
-    }
+#[tauri::command]
+async fn list_speech_models() -> Result<Vec<SpeechModelInfo>, String> {
+    Ok(vec![native_speech::info()])
 }
 
 #[tauri::command]
-async fn list_onnx_models(state: State<'_, Arc<ManagedApp>>) -> Result<Vec<OnnxModelInfo>, String> {
-    if state.native.is_some() { return Ok(vec![native_speech::info()]); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(&["onnx", "list", "--json"], Some(secrets.as_ref()))
-            .map_err(|e| e.to_string())?;
-        parse_onnx_list(val)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn download_speech_model(model_key: String) -> Result<SpeechModelInfo, String> {
+    native_speech::download(&model_key).await
 }
 
 #[tauri::command]
-async fn download_onnx_model(
-    state: State<'_, Arc<ManagedApp>>,
-    model_key: String,
-) -> Result<OnnxModelInfo, String> {
-    if state.native.is_some() { return native_speech::download(&model_key).await; }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(
-            &["onnx", "download", &model_key, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn remove_speech_model(model_key: String) -> Result<SpeechModelInfo, String> {
+    native_speech::remove(&model_key).await
 }
 
 #[tauri::command]
-async fn remove_onnx_model(
-    state: State<'_, Arc<ManagedApp>>,
-    model_key: String,
-) -> Result<OnnxModelInfo, String> {
-    if state.native.is_some() { return native_speech::remove(&model_key).await; }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(
-            &["onnx", "remove", &model_key, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn parse_routine_list(val: Value) -> Result<Vec<RoutineSummary>, String> {
-    if val.is_array() {
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    } else if let Some(arr) = val.get("routines").cloned() {
-        serde_json::from_value(arr).map_err(|e| e.to_string())
-    } else {
-        Err("unexpected routines list JSON structure".to_string())
-    }
+async fn list_routines() -> Result<Vec<RoutineSummary>, String> {
+    native_storage::list("routines")
 }
 
 #[tauri::command]
-async fn list_routines(state: State<'_, Arc<ManagedApp>>) -> Result<Vec<RoutineSummary>, String> {
-    if state.native.is_some() { return native_storage::list("routines"); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val =
-            run_brain_cli_json_with_store(&["routines", "list", "--json"], Some(secrets.as_ref()))
-                .map_err(|e| e.to_string())?;
-        parse_routine_list(val)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn save_routine(routine: Value) -> Result<RoutineSummary, String> {
+    native_storage::save_routine(routine)
 }
 
 #[tauri::command]
-async fn save_routine(
-    state: State<'_, Arc<ManagedApp>>,
-    routine: Value,
-) -> Result<RoutineSummary, String> {
-    if state.native.is_some() { return native_storage::save_routine(routine); }
-    let secrets = Arc::clone(&state.secrets);
-    let json_str = serde_json::to_string(&routine).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(
-            &["routines", "save", "--data", &json_str, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn delete_routine(state: State<'_, Arc<ManagedApp>>, name: String) -> Result<(), String> {
-    if state.native.is_some() { return native_storage::delete("routines", &name); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        run_brain_cli_json_with_store(
-            &["routines", "delete", &name, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn delete_routine(name: String) -> Result<(), String> {
+    native_storage::delete("routines", &name)
 }
 
 #[tauri::command]
 fn run_routine(state: State<'_, Arc<ManagedApp>>, name: String) -> Result<(), String> {
-    state.user_text(format!("run {}", name.trim()), None)
+    state.user_text(format!("run {}", name.trim()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -758,116 +635,47 @@ pub struct LocalModelsDiscovery {
 }
 
 #[tauri::command]
-async fn list_routine_proposals(
-    state: State<'_, Arc<ManagedApp>>,
-) -> Result<Vec<RoutineSummary>, String> {
-    if state.native.is_some() { return native_storage::list("proposals"); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(
-            &["routines", "proposals", "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        parse_routine_list(val)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn list_routine_proposals() -> Result<Vec<RoutineSummary>, String> {
+    native_storage::list("proposals")
 }
 
 #[tauri::command]
-async fn dismiss_routine_proposal(
-    state: State<'_, Arc<ManagedApp>>,
-    name: String,
-) -> Result<(), String> {
-    if state.native.is_some() { return native_storage::delete("proposals", &name); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        run_brain_cli_json_with_store(
-            &["routines", "dismiss-proposal", "--name", &name, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn dismiss_routine_proposal(name: String) -> Result<(), String> {
+    native_storage::delete("proposals", &name)
 }
 
 #[tauri::command]
-async fn discover_local_models(
-    state: State<'_, Arc<ManagedApp>>,
-) -> Result<LocalModelsDiscovery, String> {
-    if let Some(native) = &state.native {
-        let ollama = model_provider::ModelConfig {provider:"ollama".into(),model:String::new(),endpoint:None};
-        let lmstudio = model_provider::ModelConfig {provider:"lmstudio".into(),model:String::new(),endpoint:None};
-        let (ollama, lmstudio)=tokio::join!(model_provider::discover_models(&native.client,&ollama,native.secrets.as_ref()),model_provider::discover_models(&native.client,&lmstudio,native.secrets.as_ref()));
-        return Ok(LocalModelsDiscovery{ollama:ollama.unwrap_or_default(),lmstudio:lmstudio.unwrap_or_default()});
-    }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(&["models", "discover"], Some(secrets.as_ref()))
-            .map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn discover_local_models(state: State<'_, Arc<ManagedApp>>) -> Result<LocalModelsDiscovery, String> {
+    let native = &state.native;
+    let ollama = model_provider::ModelConfig {provider:"ollama".into(),model:String::new(),endpoint:None};
+    let lmstudio = model_provider::ModelConfig {provider:"lmstudio".into(),model:String::new(),endpoint:None};
+    let (ollama, lmstudio)=tokio::join!(model_provider::discover_models(&native.client,&ollama,native.secrets.as_ref()),model_provider::discover_models(&native.client,&lmstudio,native.secrets.as_ref()));
+    Ok(LocalModelsDiscovery{ollama:ollama.unwrap_or_default(),lmstudio:lmstudio.unwrap_or_default()})
 }
 
 #[tauri::command]
-async fn get_app_notes(
-    state: State<'_, Arc<ManagedApp>>,
-    app_key: String,
-) -> Result<AppNote, String> {
-    if state.native.is_some() { return native_storage::get_notes(&app_key); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        let val = run_brain_cli_json_with_store(
-            &["routines", "notes-get", &app_key, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn get_app_notes(app_key: String) -> Result<AppNote, String> {
+    native_storage::get_notes(&app_key)
 }
 
 #[tauri::command]
-async fn set_app_notes(
-    state: State<'_, Arc<ManagedApp>>,
-    app_key: String,
-    notes: String,
-) -> Result<(), String> {
-    if state.native.is_some() { return native_storage::set_notes(&app_key,&notes); }
-    let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || {
-        run_brain_cli_json_with_store(
-            &["routines", "notes-set", &app_key, "--notes", &notes, "--json"],
-            Some(secrets.as_ref()),
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn set_app_notes(app_key: String, notes: String) -> Result<(), String> {
+    native_storage::set_notes(&app_key,&notes)
 }
 
 #[tauri::command]
 async fn test_connection(state: State<'_, Arc<ManagedApp>>, provider: Option<String>, model: Option<String>, endpoint: Option<String>, api_key: Option<String>) -> Result<Vec<String>, String> {
-    if let Some(native)=&state.native {
-        let mut config = native.config();
-        let previous_endpoint = config.endpoint.clone();
-        let verify_model = model.is_some();
-        if let Some(provider) = provider { config.provider = provider; config.endpoint = endpoint; config.model = model.unwrap_or_default(); }
-        let key = if config.provider == "custom" && config.endpoint != previous_endpoint { Some(api_key.as_deref().unwrap_or_default()) } else { api_key.as_deref() };
-        let found = model_provider::discover_models_with_key(&native.client, &config, native.secrets.as_ref(), key).await?;
-        if verify_model && matches!(config.provider.as_str(), "codex" | "claude") {
-            model_provider::complete(&native.client, &config, native.secrets.as_ref(), "Connection check only. Return {\"kind\":\"done\",\"text\":\"Ready\"}. Do not use any tools.", None).await?;
-        }
-        Ok(found)
+    let native = &state.native;
+    let mut config = native.config();
+    let previous_endpoint = config.endpoint.clone();
+    let verify_model = model.is_some();
+    if let Some(provider) = provider { config.provider = provider; config.endpoint = endpoint; config.model = model.unwrap_or_default(); }
+    let key = if config.provider == "custom" && config.endpoint != previous_endpoint { Some(api_key.as_deref().unwrap_or_default()) } else { api_key.as_deref() };
+    let found = model_provider::discover_models_with_key(&native.client, &config, native.secrets.as_ref(), key).await?;
+    if verify_model && matches!(config.provider.as_str(), "codex" | "claude") {
+        model_provider::complete(&native.client, &config, native.secrets.as_ref(), r#"Connection check only. Return {"kind":"done","text":"Ready"}. Do not use any tools."#, None).await?;
     }
-    else { Err("Use the native engine for connection testing.".into()) }
+    Ok(found)
 }
 
 #[tauri::command]
@@ -965,7 +773,7 @@ fn setup_tray(app: &AppHandle, managed: Arc<ManagedApp>) -> tauri::Result<()> {
             }
             "listen"=>{if !managed.ptt_active.load(Ordering::SeqCst){handle_ptt_press(app_handle,&managed);}}
             "open_settings"=>{if let Some(hud)=app_handle.get_webview_window("hud"){let _=hud.show();let _=hud.set_focus();let _=hud.emit("openfall://open_settings",true);}}
-            "quit"=>{let _=managed.core.trigger_stop(StopReason::HudStop,true);managed.supervisor.stop();app_handle.exit(0);}
+            "quit"=>{let _=managed.core.trigger_stop(StopReason::HudStop,true);app_handle.exit(0);}
             _=>{}
         }
     });
@@ -1137,71 +945,29 @@ pub fn run() {
             let core = Arc::new(OpenfallCore::new(drv, sink));
             let secrets: Arc<dyn SecretStore> = Arc::new(OsKeyringStore::new());
 
-            let use_legacy=std::env::var("OPENFALL_LEGACY_BRAIN").as_deref()==Ok("1");
             let prefs = load_non_secret_prefs();
             {
                 let mut st = core.state.lock().unwrap();
-                st.native_engine = !use_legacy;
                 st.preferences = prefs.preferences.clone();
                 st.onboarding_completed = prefs.onboarding_completed;
                 st.custom_endpoint = prefs.custom_endpoint;
                 st.drive_opt_in = prefs.drive_opt_in;
-                st.tts_enabled = prefs.tts_enabled;
-                st.live_mode = prefs.live_mode;
-                if let Some(p) = prefs.provider {
-                    st.privacy_label = format!("Screen -> {p}");
-                    st.provider = p;
-                }
-                if let Some(m) = prefs.model {
-                    st.model = m;
-                }
-                if let Some(dm) = prefs.decide_model {
-                    st.decide_model = dm;
-                }
+                if let Some(p) = prefs.provider { st.provider = p; }
+                if let Some(m) = prefs.model { st.model = m; }
                 if let Some(stt) = prefs.stt_backend {
-                    st.stt_backend = stt;
+                    if matches!(stt.as_str(), "local_whisper" | "whisper_cpp" | "cloud") { st.stt_backend = stt; }
                 }
-                if let Some(scope) = prefs.perception_scope {
-                    st.perception_scope = scope;
-                }
-                if !use_legacy {
-                    st.connected=true;
-                    st.session_id=Some(uuid::Uuid::new_v4().to_string());
-                    st.live_mode=false;
-                    st.tts_enabled=false;
-                    st.decide_model="local".into();
-                    if !matches!(st.stt_backend.as_str(),"local_whisper"|"whisper_cpp"|"cloud") { st.stt_backend="local_whisper".into(); }
-                    st.providers_available.extend(["codex".into(),"claude".into(),"custom".into()]);
-                    st.onnx_models=if native_speech::info().installed { vec!["whisper:tiny".into()] } else { Vec::new() };
-                    st.privacy_label=ws_client::format_privacy_label(st.perception_scope,&st.provider,None);
-                }
-                if let Ok(keys) = secrets.list_configured_keys() {
-                    st.configured_secrets = keys;
-                }
+                if let Some(scope) = prefs.perception_scope { st.perception_scope = scope; }
+                st.privacy_label = crate::core::format_privacy_label(st.perception_scope, &st.provider, None);
+                if let Ok(keys) = secrets.list_configured_keys() { st.configured_secrets = keys; }
             }
             core.safety.lock().unwrap().set_drive_opt_in(prefs.drive_opt_in);
-
-            let supervisor = Arc::new(
-                BrainSupervisor::new(BrainLaunchConfig::default())
-                    .expect("valid loopback brain config"),
-            );
-            *core.session_token.lock().unwrap() = Some(supervisor.session_token().to_string());
-
-            let native=if use_legacy {
-                if std::env::var("OPENFALL_NO_SPAWN_BRAIN").as_deref()!=Ok("1") {
-                    if let Err(e)=supervisor.start(secrets.as_ref()) { core.emit_error("brain_spawn",&e.to_string(),false); }
-                }
-                let ws_url=supervisor.ws_url();
-                let core_ws=Arc::clone(&core);
-                tauri::async_runtime::spawn(async move { spawn_ws_client(core_ws,ws_url); });
-                None
-            } else { Some(Arc::new(agent::NativeAgent::new(Arc::clone(&core),Arc::clone(&secrets)))) };
+            let native = Arc::new(agent::NativeAgent::new(Arc::clone(&core), Arc::clone(&secrets)));
 
             let managed = Arc::new(ManagedApp {
                 core: Arc::clone(&core),
                 native,
                 secrets,
-                supervisor: Arc::clone(&supervisor),
                 confirm_pill_bounds: Mutex::new(None),
                 overlay_ignoring_cursor: AtomicBool::new(true),
                 ptt_active: AtomicBool::new(false),
@@ -1246,7 +1012,7 @@ pub fn run() {
             }
             let _ = handle.global_shortcut().register(mode_toggle_shortcut);
 
-            // Background perception + confirmation expiry loop
+            // Track the last active application and expire pending confirmations.
             let core_bg = Arc::clone(&core);
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -1262,28 +1028,9 @@ pub fn run() {
                                 }
                             }
                         }
-                        for cid in expired {
-                            let _ = core_bg.send_envelope(
-                                protocol::MessageType::SafetyConfirmResponse,
-                                &protocol::SafetyConfirmResponsePayload {
-                                    confirm_id: cid,
-                                    approved: false,
-                                    reason: Some(
-                                        "confirmation timed out (30s fail-closed)".into(),
-                                    ),
-                                },
-                            );
-                        }
                         core_bg.emit_state_sync();
                     }
-                    let connected = { let st=core_bg.state.lock().unwrap(); st.connected && !st.native_engine };
-                    if connected {
-                        let c = Arc::clone(&core_bg);
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = c.capture_and_send_perception();
-                        })
-                        .await;
-                    } else if {let state=core_bg.state.lock().unwrap();state.native_engine&&state.status_state=="idle"&&!state.ptt_active} {
+                    if {let state=core_bg.state.lock().unwrap();state.status_state=="idle"&&!state.ptt_active} {
                         let driver=Arc::clone(&core_bg.driver);
                         let _=tokio::task::spawn_blocking(move||{let _=driver.active_app_identity();}).await;
                     }
@@ -1320,9 +1067,9 @@ pub fn run() {
             list_running_apps,
             select_private_target,
             set_confirm_pill_bounds,
-            list_onnx_models,
-            download_onnx_model,
-            remove_onnx_model,
+            list_speech_models,
+            download_speech_model,
+            remove_speech_model,
             list_routines,
             save_routine,
             delete_routine,
@@ -1355,7 +1102,6 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             if let Some(managed) = app_handle.try_state::<Arc<ManagedApp>>() {
                 let _ = managed.core.driver.release_all_held_keys();
-                managed.supervisor.stop();
             }
         }
     });

@@ -357,7 +357,7 @@ mod imp {
 
         unsafe {
             match cmd.kind {
-                CommandKind::Click | CommandKind::DoubleClick | CommandKind::RightClick => {
+                CommandKind::Click | CommandKind::Invoke | CommandKind::DoubleClick | CommandKind::RightClick => {
                     let (x, y) = coords.ok_or_else(|| {
                         DriverError::ActionFailed("click requires coordinates or tag".into())
                     })?;
@@ -369,7 +369,7 @@ mod imp {
                         K_CG_MOUSE_BUTTON_LEFT,
                     ));
                     match cmd.kind {
-                        CommandKind::Click => {
+                        CommandKind::Click | CommandKind::Invoke => {
                             post_tagged(CGEventCreateMouseEvent(
                                 std::ptr::null(),
                                 K_CG_EVENT_LEFT_MOUSE_DOWN,
@@ -507,27 +507,13 @@ mod imp {
                 CommandKind::Wait => {
                     std::thread::sleep(std::time::Duration::from_millis(cmd.ms.unwrap_or(100)));
                 }
-                CommandKind::Say | CommandKind::Done | CommandKind::Abort => {}
+
                 CommandKind::OpenApp => {
                     if let Some(app) = &cmd.app_name {
                         std::process::Command::new("open")
                             .args(["-a", app])
                             .spawn()
                             .map_err(|e| DriverError::ActionFailed(format!("open -a failed: {e}")))?;
-                    }
-                }
-                CommandKind::Shell => {
-                    if let Some(shell_cmd) = &cmd.command {
-                        let out = std::process::Command::new("sh")
-                            .args(["-c", shell_cmd])
-                            .output()
-                            .map_err(|e| DriverError::ActionFailed(format!("sh -c failed: {e}")))?;
-                        if !out.status.success() {
-                            return Err(DriverError::ActionFailed(format!(
-                                "shell exited with {:?}",
-                                out.status.code()
-                            )));
-                        }
                     }
                 }
                 other => {

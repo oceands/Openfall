@@ -1,17 +1,3 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-dist/
-build/
-.pytest_cache/
-.venv/
-venv/
-.coverage
-htmlcov/
-
 # Rust / Tauri
 target/
 desktop/src-tauri/target/
@@ -30,11 +16,6 @@ desktop/.vite/
 .openfall/
 *.jsonl
 *.log
-
-# Installer staging artifacts
-packaging/windows/staging/
-packaging/macos/staging/
-packaging/staged/
 
 # OS & Editor artifacts
 .DS_Store

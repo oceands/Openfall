@@ -125,42 +125,6 @@ fn focus_or_open_window(app: &str) -> Result<ActionOutcome, DriverError> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn run_windows_shell_command(shell_cmd: &str) -> Result<ActionOutcome, DriverError> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let trimmed = shell_cmd.trim_start();
-    if trimmed.to_ascii_lowercase().starts_with("start ") || trimmed.eq_ignore_ascii_case("start") {
-        std::process::Command::new("cmd")
-            .args(["/C", shell_cmd])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| DriverError::ActionFailed(format!("shell start failed: {e}")))?;
-        return Ok(ActionOutcome {
-            executed: true,
-            message: "launched shell start command".to_string(),
-            human_takeover: false,
-        });
-    }
-
-    let out = std::process::Command::new("cmd")
-        .args(["/C", shell_cmd])
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| DriverError::ActionFailed(format!("shell failed: {e}")))?;
-    Ok(ActionOutcome {
-        executed: out.status.success(),
-        message: format!("shell exit {:?}", out.status.code()),
-        human_takeover: false,
-    })
-}
-
-#[cfg(target_os = "windows")]
 impl OsDriver for WindowsDriver {
     fn reset_capture(&self) {
         *self.pipeline.lock().unwrap() = CapturePipeline::new();
@@ -350,7 +314,7 @@ impl OsDriver for WindowsDriver {
         if mode == ExecutionMode::Guide
             && !matches!(
                 cmd.kind,
-                CommandKind::Wait | CommandKind::Say | CommandKind::Done | CommandKind::Abort
+                CommandKind::Wait
             )
         {
             return Err(DriverError::UnsupportedMode(
@@ -397,24 +361,36 @@ impl OsDriver for WindowsDriver {
 
             if cmd.kind == CommandKind::Focus && cmd.target_tag.is_none() { return Err(DriverError::UnsupportedMode("Open the application without switching your foreground window, or use Drive for focus.".into())); }
 
-            if matches!(cmd.kind, CommandKind::Shell | CommandKind::OpenApp) {
-                if cmd.kind == CommandKind::OpenApp {
-                    if let Some(app) = &cmd.app_name {
-                        return run_windows_open_app(app);
-                    }
-                }
-                if cmd.kind == CommandKind::Shell {
-                    if let Some(shell_cmd) = &cmd.command {
-                        return run_windows_shell_command(shell_cmd);
-                    }
-                }
-            }
-
             let (hwnd, _, _, _) = resolved_target.ok_or_else(|| {
                 DriverError::ActionFailed("no non-self target window for Background UIA".into())
             })?;
+            // Some accessibility providers activate their own window when invoked.
+            // Restore the previously focused window only if no human input intervened.
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+            use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible, SetForegroundWindow};
+            let previous = process::foreground_window_details()?.filter(|(window, _, _, _)| *window != hwnd);
+            let last_input = || {
+                let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+                unsafe { GetLastInputInfo(&mut info).as_bool().then_some(info.dwTime) }
+            };
+            let before_input = last_input();
             let scale = process::get_dpi_scale_for_hwnd(hwnd);
-            return uia::execute_background_uia(hwnd, cmd, scale);
+            let mut result = uia::execute_background_uia(hwnd, cmd, scale);
+            if let (Some((previous_window, previous_target, _, _)), Some(input_tick)) = (previous, before_input) {
+                // UIA providers may complete the activation shortly after returning.
+                std::thread::sleep(std::time::Duration::from_millis(35));
+                let target_is_foreground = unsafe { GetForegroundWindow() == hwnd };
+                if target_is_foreground && last_input() == Some(input_tick) {
+                    let same_window = process::inspect_hwnd(previous_window).ok().flatten()
+                        .is_some_and(|(_, live, _, _)| live.pid == previous_target.pid && live.start_time_ns == previous_target.start_time_ns);
+                    let visible = unsafe { IsWindowVisible(previous_window).as_bool() && !IsIconic(previous_window).as_bool() };
+                    let restored = same_window && visible && unsafe { SetForegroundWindow(previous_window).as_bool() };
+                    if !restored {
+                        if let Ok(ref mut outcome) = result { outcome.message.push_str(". The target window requested foreground access."); }
+                    }
+                }
+            }
+            return result;
         }
 
         if cmd.kind == CommandKind::Focus && cmd.target_tag.is_none() {

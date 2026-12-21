@@ -1,4 +1,4 @@
-use crate::OnnxModelInfo;
+use crate::SpeechModelInfo;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -25,8 +25,8 @@ fn model_path() -> Result<PathBuf, String> {
         .ok_or("Cannot locate Openfall data folder.")?;
     Ok(home.join("models").join(FILE))
 }
-pub fn info() -> OnnxModelInfo {
-    OnnxModelInfo {
+pub fn info() -> SpeechModelInfo {
+    SpeechModelInfo {
         key: KEY.into(),
         repo_id: "ggerganov/whisper.cpp".into(),
         revision: REVISION.into(),
@@ -35,7 +35,7 @@ pub fn info() -> OnnxModelInfo {
         sha256: Some(HASH.into()),
     }
 }
-pub async fn download(key: &str) -> Result<OnnxModelInfo, String> {
+pub async fn download(key: &str) -> Result<SpeechModelInfo, String> {
     if key != KEY {
         return Err("Unknown native speech model.".into());
     }
@@ -94,7 +94,7 @@ pub async fn download(key: &str) -> Result<OnnxModelInfo, String> {
     result?;
     Ok(info())
 }
-pub async fn remove(key: &str) -> Result<OnnxModelInfo, String> {
+pub async fn remove(key: &str) -> Result<SpeechModelInfo, String> {
     if key != KEY {
         return Err("Unknown native speech model.".into());
     }

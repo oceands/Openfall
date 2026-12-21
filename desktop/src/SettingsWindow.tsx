@@ -44,8 +44,7 @@ export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void
   const s = useOpenfallStore();
   const prefs = s.preferences ?? DEFAULT_PREFERENCES;
   const local = s.stt_backend !== "cloud";
-  const native = s.native_engine === true;
-  const model = s.onnxModelsInfo.find((item) => item.key === "whisper:tiny");
+  const model = s.speechModelsInfo.find((item) => item.key === "whisper:tiny");
   const askLabel = askOptions.find((item) => item.id === prefs.ask_before)?.label ?? "When it matters";
   const languageLabel = languages.find(([id]) => id === prefs.speech_language)?.[1] ?? "Automatic";
 
@@ -60,7 +59,7 @@ export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void
     return () => observer.disconnect();
   }, [page, onHeightChange]);
   useEffect(() => {
-    if (page === "voice") void s.listOnnxModels().catch(() => {});
+    if (page === "voice") void s.listSpeechModels().catch(() => {});
     if (page === "access") void s.checkPermissions().catch(() => {});
     if (page === "privacy") void s.listRunningApps().catch(() => {});
     if (page === "routines") {
@@ -107,7 +106,7 @@ export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void
 
   const setLocal = (enabled: boolean) => {
     if (!enabled && !s.configured_secrets.includes("OPENAI_API_KEY")) { setNotice("Add an OpenAI API key under Your AI before using cloud speech."); return; }
-    void task(() => s.setConfig({sttBackend:enabled ? (native ? "local_whisper" : "local_onnx") : "cloud"}));
+    void task(() => s.setConfig({sttBackend:enabled ? "local_whisper" : "cloud"}));
   };
   const setupAgain = onSetup ?? (() => { void s.openWindow("onboarding"); });
   const saveSecret = (key: string) => task(async () => {
@@ -153,10 +152,9 @@ export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void
       <NavRow label="Language" description={languageLabel} onClick={()=>navigate("language")} />
       <ToggleRow label="Listen when Openfall opens" description="Start the microphone when you open the assistant." checked={prefs.listen_on_open} disabled={busy || !prefs.voice_enabled} onChange={listen_on_open=>void savePrefs({listen_on_open})}/>
       <ToggleRow label="Transcribe on this device" description={local ? "Speech stays on your computer." : "Audio is sent to OpenAI for transcription."} checked={local} disabled={busy} onChange={setLocal}/>
-      {local && <div className="settings-field"><label className="field-label" htmlFor="local-engine">Local speech engine</label><select id="local-engine" className="select" value={s.stt_backend} onChange={(e)=>void task(()=>s.setConfig({sttBackend:e.target.value}))}>{native ? <option value="local_whisper">Built-in Whisper</option> : <><option value="auto">Automatic</option><option value="local_onnx">ONNX speech</option></>}<option value="whisper_cpp">Local Whisper server</option></select></div>}
-      {local && native && s.stt_backend === "local_whisper" && <div className="settings-toggle-row"><span><strong>Speech model</strong><small>{model?.installed ? "Installed · 78 MB" : "Download once to speak offline · 78 MB"}</small></span><button className="btn-secondary" type="button" disabled={busy || !!model?.installed} onClick={()=>void task(()=>s.downloadOnnxModel("whisper:tiny"),"Speech model installed.")}>{model?.installed ? "Ready" : "Download"}</button></div>}
-      {local && native && model?.installed && <button className="plain-button" disabled={busy} onClick={()=>void task(()=>s.removeOnnxModel("whisper:tiny"),"Local speech model removed.")}>Remove local speech model</button>}
-      {!native && s.onnxModelsInfo.map(item=><div key={item.key} className="settings-toggle-row"><span><strong>{item.key}</strong><small>{item.installed ? "Installed" : "On-device model"}</small></span><button className="btn-secondary" disabled={busy} onClick={()=>void task(()=>item.installed ? s.removeOnnxModel(item.key) : s.downloadOnnxModel(item.key))}>{item.installed ? "Remove" : "Download"}</button></div>)}
+      {local && <div className="settings-field"><label className="field-label" htmlFor="local-engine">Local speech engine</label><select id="local-engine" className="select" value={s.stt_backend} onChange={(e)=>void task(()=>s.setConfig({sttBackend:e.target.value}))}><option value="local_whisper">Built-in Whisper</option><option value="whisper_cpp">Local Whisper server</option></select></div>}
+      {local && s.stt_backend === "local_whisper" && <div className="settings-toggle-row"><span><strong>Speech model</strong><small>{model?.installed ? "Installed · 78 MB" : "Download once to speak offline · 78 MB"}</small></span><button className="btn-secondary" type="button" disabled={busy || !!model?.installed} onClick={()=>void task(()=>s.downloadSpeechModel("whisper:tiny"),"Speech model installed.")}>{model?.installed ? "Ready" : "Download"}</button></div>}
+      {local && model?.installed && <button className="plain-button" disabled={busy} onClick={()=>void task(()=>s.removeSpeechModel("whisper:tiny"),"Local speech model removed.")}>Remove local speech model</button>}
     </>}
 
     {page === "language" && <div role="radiogroup" aria-label="Speech language" className="settings-radio-list">
@@ -170,10 +168,9 @@ export const SettingsWindow: React.FC<{ embedded?: boolean; onSetup?: () => void
       <div className="settings-field"><label className="field-label" htmlFor="privacy-scope">Screen context</label><select id="privacy-scope" className="select" value={s.perception_scope} onChange={e=>void task(()=>s.setConfig({perceptionScope:e.target.value as PerceptionScope}))}><option value="fullscreen_pixels">Entire screen</option><option value="private_app">Private app only</option></select></div>
       <div className="settings-field"><label htmlFor="target-app" className="field-label">Target app</label><div className="credential-field"><select className="select" id="target-app" value={s.bound_target ? String(s.bound_target.pid)+":"+s.bound_target.start_time_ns : ""} onChange={e=>void task(()=>s.selectPrivateTarget(s.runningApps.find(app=>String(app.pid)+":"+app.start_time_ns===e.target.value) ?? null))}><option value="">Auto (last active app)</option>{s.bound_target && !s.runningApps.some(app=>app.pid===s.bound_target?.pid&&app.start_time_ns===s.bound_target?.start_time_ns) && <option value={String(s.bound_target.pid)+":"+s.bound_target.start_time_ns}>{s.bound_target.app_name}</option>}{s.runningApps.map(app=><option key={String(app.pid)+":"+app.start_time_ns} value={String(app.pid)+":"+app.start_time_ns}>{app.app_name}</option>)}</select><button className="icon-button" title="Refresh apps" aria-label="Refresh apps" onClick={()=>void task(()=>s.listRunningApps())}><RefreshCw size={15}/></button></div></div>
       <NavRow label="Access" description="Microphone, screen and controls" onClick={()=>navigate("access")}/>
-      {!native && <ToggleRow label="Live mode" description="Stream voice and screen context to your configured provider." checked={s.live_mode} disabled={busy} onChange={enabled=>void task(()=>s.setConfig({liveMode:enabled}))}/>}
     </>}
 
-    {page === "ask" && <><div role="radiogroup" aria-label="Ask before" className="settings-radio-list">{askOptions.map(option=><label className="settings-radio-row" key={option.id}><input type="radio" name="ask-before" checked={prefs.ask_before===option.id} disabled={busy || !native} onChange={()=>void savePrefs({ask_before:option.id})}/><span><strong>{option.label}</strong><small>{option.description}</small></span></label>)}</div><p className="field-hint">Stop any task with Esc twice.</p>{!native&&<p className="field-hint">These preferences apply to the native engine.</p>}</>}
+    {page === "ask" && <><div role="radiogroup" aria-label="Ask before" className="settings-radio-list">{askOptions.map(option=><label className="settings-radio-row" key={option.id}><input type="radio" name="ask-before" checked={prefs.ask_before===option.id} disabled={busy} onChange={()=>void savePrefs({ask_before:option.id})}/><span><strong>{option.label}</strong><small>{option.description}</small></span></label>)}</div><p className="field-hint">Stop any task with Esc twice.</p></>}
 
     {page === "access" && <>
       <div className="permission-row"><span className={accessMic==="granted"?"permission-ok":"permission-wait"}>●</span><span><strong>Microphone</strong><small>Hear your voice</small></span><small>{accessMic==="granted"?"Allowed":accessMic==="denied"?"Unavailable":"Not tested"}</small></div>

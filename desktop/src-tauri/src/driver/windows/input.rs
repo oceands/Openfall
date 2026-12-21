@@ -287,7 +287,7 @@ mod imp {
         });
 
         match cmd.kind {
-            CommandKind::Click | CommandKind::DoubleClick | CommandKind::RightClick => {
+            CommandKind::Click | CommandKind::Invoke | CommandKind::DoubleClick | CommandKind::RightClick => {
                 let (lx, ly) = coords.ok_or_else(|| {
                     DriverError::ActionFailed("click requires target coordinates or resolved tag".into())
                 })?;
@@ -301,7 +301,7 @@ mod imp {
                     MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 );
                 let inputs = match cmd.kind {
-                    CommandKind::Click => vec![
+                    CommandKind::Click | CommandKind::Invoke => vec![
                         move_ev,
                         mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
                         mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
@@ -418,18 +418,10 @@ mod imp {
             CommandKind::Wait => {
                 std::thread::sleep(std::time::Duration::from_millis(cmd.ms.unwrap_or(100)));
             }
-            CommandKind::Say | CommandKind::Done | CommandKind::Abort => {}
+
             CommandKind::OpenApp => {
                 if let Some(app) = &cmd.app_name {
                     crate::driver::windows::run_windows_open_app(app)?;
-                }
-            }
-            CommandKind::Shell => {
-                if let Some(shell_cmd) = &cmd.command {
-                    let outcome = crate::driver::windows::run_windows_shell_command(shell_cmd)?;
-                    if !outcome.executed {
-                        return Err(DriverError::ActionFailed(outcome.message));
-                    }
                 }
             }
             other => {

@@ -77,7 +77,6 @@ mod win_real_tests {
             delta_y: None,
             delta_x: None,
             app_name: None,
-            command: None,
             ms: None,
         };
         let dry = driver

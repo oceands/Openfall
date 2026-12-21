@@ -2,6 +2,8 @@
 
 ## Canyon Ember
 
+See [the design guide](../../DESIGN.md) for the current experience and architecture.
+
 Openfall's mark combines an open ring and an upper-left pointer. The mark uses ember orange and warm carbon, with sandstone for readable text. The Grand Canyon sunset is the visual anchor for first-run setup.
 
 | Color | Hex | Use |
@@ -23,7 +25,7 @@ Supporting dark neutrals are `#1C1816`, `#211C19`, `#473931` and `#C3ADA0`. Rese
 
 ## Interaction
 
-The assistant starts as a draggable pill. It expands for tasks, status, mode controls and integrated settings. Settings categories lead to detail views within the same panel. The onboarding trail has seven steps, prior-step navigation, optional skip controls, a microphone check and an interactive practice step with a real native Calculator command.
+The assistant starts as a draggable pill. It expands for tasks, status, mode controls and integrated settings. Settings categories lead to detail views within the same panel. The onboarding trail has seven steps, prior-step navigation, optional skip controls, a microphone check and an interactive practice step with a reversible native appearance change.
 
 The cursor uses ember fill, a thin warm-carbon outline and subtle animated rings. Waiting for approval and human takeover are amber. The error state is rose. Cursor and landscape movement honor reduced-motion preferences.
 

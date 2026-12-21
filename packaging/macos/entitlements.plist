@@ -2,16 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Microphone access for push-to-talk, VAD, and Live audio mode -->
+    <!-- Microphone access for voice commands -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
 
-    <!-- Outbound HTTPS/WSS to user-configured LLM / STT / Live endpoints -->
+    <!-- Outbound connections to user-selected models and speech services -->
     <key>com.apple.security.network.client</key>
-    <true/>
-
-    <!-- Local loopback WebSocket and MCP HTTP server binding (127.0.0.1) -->
-    <key>com.apple.security.network.server</key>
     <true/>
 
     <!-- Apple Events for window focus/activation in desktop automation -->

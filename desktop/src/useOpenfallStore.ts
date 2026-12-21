@@ -19,14 +19,8 @@ export type RiskCategory =
   | "payment"
   | "credentials"
   | "destructive"
-  | "live_tool";
-export type VoiceState =
-  | "ptt_start"
-  | "ptt_stop"
-  | "vad_speech_start"
-  | "vad_speech_end"
-  | "live_start"
-  | "live_stop";
+  | "action";
+export type VoiceState = "ptt_start" | "ptt_stop";
 export type StopReason =
   | "hud_stop"
   | "single_esc"
@@ -74,25 +68,6 @@ export interface GuideAnnotation {
   text?: string;
   target_tag?: string;
   color?: string;
-}
-
-export interface ClockMetrics {
-  t_audio_capture_ms: number;
-  t_stt_ms: number;
-  t_perception_ms: number;
-  t_decide_ms: number;
-  t_plan_first_line_ms: number;
-  t_exec_ms: number;
-  t_total_ms: number;
-}
-
-export interface SessionAckPayload {
-  session_id: string;
-  server_version: string;
-  mode: ExecutionMode;
-  privacy_label: string;
-  providers_available: string[];
-  onnx_models: string[];
 }
 
 export interface TranscriptPartialPayload {
@@ -150,10 +125,10 @@ export interface GuideClearPayload {
   reason: string;
 }
 
-export interface TelemetryClockPayload {
+export interface TaskTelemetryPayload {
   task_id: string;
   turn_id: string;
-  clocks: ClockMetrics;
+  duration_ms: number;
 }
 
 export interface ErrorPayload {
@@ -175,7 +150,7 @@ export interface PermissionStatus {
   os: string;
 }
 
-export interface OnnxModelInfo {
+export interface SpeechModelInfo {
   key: string;
   repo_id: string;
   revision: string;
@@ -248,18 +223,13 @@ export interface AppStateSnapshot {
   app_version: string;
   available_update?: UpdateInfo | null;
   connected: boolean;
-  native_engine?: boolean;
   custom_endpoint?: string | null;
-  session_id?: string;
   mode: ExecutionMode;
   drive_opt_in: boolean;
   provider: string;
   model: string;
-  decide_model: string;
   stt_backend: string;
-  tts_enabled: boolean;
   perception_scope: PerceptionScope;
-  live_mode: boolean;
   onboarding_completed: boolean;
   privacy_label: string;
   status_state: string;
@@ -272,8 +242,6 @@ export interface AppStateSnapshot {
   active_confirm_id?: string | null;
   cursor: CursorStatePayload;
   configured_secrets: string[];
-  providers_available: string[];
-  onnx_models: string[];
   voice_input_mode: "voice" | "text";
   bound_target?: PrivateTarget | null;
   a11y_elements?: A11yElement[];
@@ -283,11 +251,8 @@ export interface SetConfigArgs {
   provider?: string;
   customEndpoint?: string;
   model?: string;
-  decideModel?: string;
   sttBackend?: string;
-  ttsEnabled?: boolean;
   perceptionScope?: PerceptionScope;
-  liveMode?: boolean;
   driveOptIn?: boolean;
 }
 
@@ -296,8 +261,6 @@ export const SECRET_KEY_NAMES = [
   "ANTHROPIC_API_KEY",
   "GEMINI_API_KEY",
   "OPENROUTER_API_KEY",
-  "ELEVENLABS_API_KEY",
-  "DEEPGRAM_API_KEY",
   "OPENFALL_CUSTOM_API_KEY",
 ] as const;
 
@@ -309,63 +272,26 @@ export const PROVIDER_SECRET_KEY: Record<string, string> = {
   custom: "OPENFALL_CUSTOM_API_KEY",
 };
 
-export const DEFAULT_ONNX_MODELS: OnnxModelInfo[] = [
-  {
-    key: "parakeet:v3",
-    repo_id: "istupakov/parakeet-tdt-0.6b-v3-onnx",
-    revision: "pinned",
-    installed: false,
-  },
-  {
-    key: "canary:180m-flash",
-    repo_id: "istupakov/canary-180m-flash-onnx",
-    revision: "pinned",
-    installed: false,
-  },
-  {
-    key: "whisper:small",
-    repo_id: "istupakov/whisper-small-onnx",
-    revision: "pinned",
-    installed: false,
-  },
-  {
-    key: "whisper:turbo",
-    repo_id: "istupakov/whisper-large-v3-turbo-onnx",
-    revision: "pinned",
-    installed: false,
-  },
+export const DEFAULT_SPEECH_MODELS: SpeechModelInfo[] = [
+  { key: "whisper:tiny", repo_id: "ggerganov/whisper.cpp", revision: "80da2d8", installed: false, size_bytes: 77691713 },
 ];
 
 const INITIAL_SNAPSHOT: AppStateSnapshot = {
   preferences: DEFAULT_PREFERENCES,
   app_version: "0.1.0",
   connected: false,
-  native_engine: true,
   mode: "background",
   drive_opt_in: false,
   provider: "demo",
   model: "scripted",
-  decide_model: "local",
   stt_backend: "local_whisper",
-  tts_enabled: false,
   perception_scope: "fullscreen_pixels",
-  live_mode: false,
   onboarding_completed: false,
   privacy_label: "Screen -> demo",
   status_state: "idle",
   is_elevated_admin_warning: false,
   cursor: { state: "idle", x: 0, y: 0 },
   configured_secrets: [],
-  providers_available: [
-    "openai",
-    "anthropic",
-    "gemini",
-    "openrouter",
-    "ollama",
-    "lmstudio",
-    "demo",
-  ],
-  onnx_models: [],
   voice_input_mode: "voice",
   bound_target: null,
   a11y_elements: [],
@@ -401,10 +327,10 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   micError: string | null;
   annotations: GuideAnnotation[];
   confirmRequest: SafetyConfirmRequestPayload | null;
-  lastTelemetry: TelemetryClockPayload | null;
+  lastTelemetry: TaskTelemetryPayload | null;
   lastError: ErrorPayload | null;
   lastReply: string | null;
-  onnxModelsInfo: OnnxModelInfo[];
+  speechModelsInfo: SpeechModelInfo[];
   routines: RoutineSummary[];
   routineProposals: RoutineSummary[];
   localModels: LocalModelsDiscovery;
@@ -424,10 +350,10 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   clearReply: () => void;
 
   setMode: (mode: ExecutionMode, driveOptIn?: boolean) => Promise<void>;
-  sendUserText: (text: string, taskId?: string) => Promise<void>;
+  sendUserText: (text: string) => Promise<void>;
   resumeTask: () => Promise<void>;
   setVoiceState: (state: VoiceState) => Promise<void>;
-  sendAudioChunk: (pcmB64: string, rms: number, seq: number) => Promise<void>;
+  sendAudioChunk: (pcmB64: string, rms: number) => Promise<void>;
   respondConfirm: (
     confirmId: string,
     approved: boolean,
@@ -451,9 +377,9 @@ export interface OpenfallStoreState extends AppStateSnapshot {
   listRunningApps: () => Promise<PrivateTarget[]>;
   selectPrivateTarget: (target: PrivateTarget | null) => Promise<void>;
   setConfirmPillBounds: (bounds: LogicalRect | null) => Promise<void>;
-  listOnnxModels: () => Promise<OnnxModelInfo[]>;
-  downloadOnnxModel: (modelKey: string) => Promise<OnnxModelInfo>;
-  removeOnnxModel: (modelKey: string) => Promise<void>;
+  listSpeechModels: () => Promise<SpeechModelInfo[]>;
+  downloadSpeechModel: (modelKey: string) => Promise<SpeechModelInfo>;
+  removeSpeechModel: (modelKey: string) => Promise<void>;
   listRoutines: () => Promise<RoutineSummary[]>;
   saveRoutine: (routine: RoutineInput) => Promise<RoutineSummary>;
   deleteRoutine: (name: string) => Promise<void>;
@@ -488,7 +414,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
   lastTelemetry: null,
   lastError: null,
   lastReply: null,
-  onnxModelsInfo: DEFAULT_ONNX_MODELS,
+  speechModelsInfo: DEFAULT_SPEECH_MODELS,
   routines: [],
   routineProposals: [],
   localModels: { ollama: [], lmstudio: [] },
@@ -509,7 +435,6 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
       return {
         ...prev,
         ...snap,
-        session_id: snap.session_id ?? undefined,
         active_task_id: snap.active_task_id ?? null,
         active_step: snap.active_step ?? null,
         step_index: snap.step_index ?? null,
@@ -551,11 +476,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
       drive_opt_in: get().drive_opt_in,
       provider: get().provider,
       model: get().model,
-      decide_model: get().decide_model,
       stt_backend: get().stt_backend,
-      tts_enabled: get().tts_enabled,
       perception_scope: get().perception_scope,
-      live_mode: get().live_mode,
       onboarding_completed: get().onboarding_completed,
       voice_input_mode: get().voice_input_mode,
     }));
@@ -572,9 +494,9 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
     }));
   },
 
-  sendUserText: async (text, taskId) => {
+  sendUserText: async (text) => {
     set({ lastReply: null, lastError: null });
-    await safeInvoke<void>("send_user_text", { text, taskId }, () => {
+    await safeInvoke<void>("send_user_text", { text }, () => {
       set({
         partialTranscript: text,
         transcriptFinal: true,
@@ -591,10 +513,10 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
     await safeInvoke<void>("set_voice_state", { state }, () => undefined);
   },
 
-  sendAudioChunk: async (pcmB64, rms, seq) => {
+  sendAudioChunk: async (pcmB64, rms) => {
     await safeInvoke<void>(
       "send_audio_chunk",
-      { pcmB64, rms, seq },
+      { pcmB64, rms },
       () => undefined
     );
   },
@@ -635,11 +557,8 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
       provider: config.provider ?? s.provider,
       custom_endpoint: config.customEndpoint ?? s.custom_endpoint,
       model: config.model ?? s.model,
-      decide_model: config.decideModel ?? s.decide_model,
       stt_backend: config.sttBackend ?? s.stt_backend,
-      tts_enabled: config.ttsEnabled ?? s.tts_enabled,
       perception_scope: config.perceptionScope ?? s.perception_scope,
-      live_mode: config.liveMode ?? s.live_mode,
       drive_opt_in: config.driveOptIn ?? s.drive_opt_in,
       privacy_label: `${
         (config.perceptionScope ?? s.perception_scope) === "private_app"
@@ -744,51 +663,48 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
     );
   },
 
-  listOnnxModels: async () => {
-    const models = await safeInvoke<OnnxModelInfo[]>(
-      "list_onnx_models",
+  listSpeechModels: async () => {
+    const models = await safeInvoke<SpeechModelInfo[]>(
+      "list_speech_models",
       undefined,
-      () => get().onnxModelsInfo
+      () => get().speechModelsInfo
     );
     set({
-      onnxModelsInfo: models,
-      onnx_models: models.filter((m) => m.installed).map((m) => m.key),
+      speechModelsInfo: models,
     });
     return models;
   },
 
-  downloadOnnxModel: async (modelKey) => {
-    const updated = await safeInvoke<OnnxModelInfo>(
-      "download_onnx_model",
+  downloadSpeechModel: async (modelKey) => {
+    const updated = await safeInvoke<SpeechModelInfo>(
+      "download_speech_model",
       { modelKey },
       () => {
         const base =
-          get().onnxModelsInfo.find((m) => m.key === modelKey) ??
-          DEFAULT_ONNX_MODELS[0];
+          get().speechModelsInfo.find((m) => m.key === modelKey) ??
+          DEFAULT_SPEECH_MODELS[0];
         return { ...base, key: modelKey, installed: true };
       }
     );
     set((s) => {
-      const nextList = s.onnxModelsInfo.some((m) => m.key === updated.key)
-        ? s.onnxModelsInfo.map((m) => (m.key === updated.key ? updated : m))
-        : [...s.onnxModelsInfo, updated];
+      const nextList = s.speechModelsInfo.some((m) => m.key === updated.key)
+        ? s.speechModelsInfo.map((m) => (m.key === updated.key ? updated : m))
+        : [...s.speechModelsInfo, updated];
       return {
-        onnxModelsInfo: nextList,
-        onnx_models: nextList.filter((m) => m.installed).map((m) => m.key),
+        speechModelsInfo: nextList,
       };
     });
     return updated;
   },
 
-  removeOnnxModel: async (modelKey) => {
-    await safeInvoke<void>("remove_onnx_model", { modelKey }, () => undefined);
+  removeSpeechModel: async (modelKey) => {
+    await safeInvoke<void>("remove_speech_model", { modelKey }, () => undefined);
     set((s) => {
-      const nextList = s.onnxModelsInfo.map((m) =>
+      const nextList = s.speechModelsInfo.map((m) =>
         m.key === modelKey ? { ...m, installed: false } : m
       );
       return {
-        onnxModelsInfo: nextList,
-        onnx_models: nextList.filter((m) => m.installed).map((m) => m.key),
+        speechModelsInfo: nextList,
       };
     });
   },
@@ -918,7 +834,7 @@ export const useOpenfallStore = create<OpenfallStoreState>((set, get) => ({
 }));
 
 /**
- * Subscribe to all 11 Tauri `openfall://*` events and hydrate initial state.
+ * Subscribe to native Tauri `openfall://*` events and hydrate initial state.
  * Safe no-op in non-Tauri browser preview environments.
  */
 export async function initOpenfallEvents(): Promise<() => void> {
@@ -926,7 +842,7 @@ export async function initOpenfallEvents(): Promise<() => void> {
   try {
     await store.hydrateState();
   } catch {
-    // Allow UI startup even if Brain hasn't connected yet.
+    // Allow UI startup while the native app initializes.
   }
 
   if (!isTauri()) {
@@ -946,20 +862,6 @@ export async function initOpenfallEvents(): Promise<() => void> {
   unlisteners.push(
     await listen<AppStateSnapshot>("openfall://state_sync", (event) => {
       useOpenfallStore.getState().applySnapshot(event.payload);
-    })
-  );
-
-  unlisteners.push(
-    await listen<SessionAckPayload>("openfall://ack", (event) => {
-      const p = event.payload;
-      useOpenfallStore.setState({
-        connected: true,
-        session_id: p.session_id,
-        mode: p.mode,
-        privacy_label: p.privacy_label,
-        providers_available: p.providers_available,
-        onnx_models: p.onnx_models,
-      });
     })
   );
 
@@ -1058,7 +960,7 @@ export async function initOpenfallEvents(): Promise<() => void> {
   );
 
   unlisteners.push(
-    await listen<TelemetryClockPayload>("openfall://telemetry", (event) => {
+    await listen<TaskTelemetryPayload>("openfall://telemetry", (event) => {
       useOpenfallStore.setState({ lastTelemetry: event.payload });
     })
   );
@@ -1074,8 +976,8 @@ export async function initOpenfallEvents(): Promise<() => void> {
   }));
 
   unlisteners.push(
-    await listen<{ text: string; interrupt?: boolean }>(
-      "openfall://speech_say",
+    await listen<{ text: string }>(
+      "openfall://reply",
       (event) => {
         if (event.payload?.text) {
           useOpenfallStore.setState({ lastReply: event.payload.text });
@@ -1135,7 +1037,6 @@ export class MicCaptureController {
   private sampleBuffer: number[] = [];
   private resampleTail: Float32Array = new Float32Array(0);
   private resampleOffset = 0;
-  private seq = 0;
   private active = false;
   private startPromise: Promise<boolean> | null = null;
 
@@ -1273,10 +1174,9 @@ export class MicCaptureController {
           }
           const rms = Math.sqrt(sumSq / CHUNK_SAMPLES);
           const pcmB64 = uint8ToBase64(pcmBytes);
-          const currentSeq = this.seq++;
           const store = useOpenfallStore.getState();
           store.setAudioLevelLocal(Math.min(1, rms * 4.5));
-          void store.sendAudioChunk(pcmB64, rms, currentSeq).catch(() => {
+          void store.sendAudioChunk(pcmB64, rms).catch(() => {
             // Avoid unhandled rejection if backend isn't ready
           });
         }

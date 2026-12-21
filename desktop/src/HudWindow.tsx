@@ -21,7 +21,6 @@ import {
 export const HudWindow: React.FC = () => {
   const connected = useOpenfallStore((s) => s.connected);
   const mode = useOpenfallStore((s) => s.mode);
-  const liveMode = useOpenfallStore((s) => s.live_mode);
   const statusState = useOpenfallStore((s) => s.status_state);
   const activeStep = useOpenfallStore((s) => s.active_step);
   const cursor = useOpenfallStore((s) => s.cursor);
@@ -75,16 +74,16 @@ export const HudWindow: React.FC = () => {
   const startVoice = useCallback(async () => {
     if (!useOpenfallStore.getState().preferences.voice_enabled) return;
     setConnectChoice(null); setConnectionReady(false);
-    try { await setVoiceState(liveMode ? "live_start" : "ptt_start"); setPttActive(true); }
+    try { await setVoiceState("ptt_start"); setPttActive(true); }
     catch (error) { setPttActive(false); await micCapture.stop(); setMicError(String(error)); }
-  }, [liveMode, setPttActive, setVoiceState, setMicError]);
+  }, [setPttActive, setVoiceState, setMicError]);
 
   const stopVoice = useCallback(async () => {
     setPttActive(false);
     pttLatchedRef.current = false;
     await micCapture.stop();
-    await setVoiceState(liveMode ? "live_stop" : "ptt_stop").catch(() => {});
-  }, [liveMode, setPttActive, setVoiceState]);
+    await setVoiceState("ptt_stop").catch(() => {});
+  }, [setPttActive, setVoiceState]);
 
   // Keep Web Audio mic capture synchronized with global pttActive from Rust state_sync
   // as well as local HUD PTT button/hotkey transitions.

@@ -247,7 +247,7 @@ impl OsDriver for FakeDriver {
         if mode == ExecutionMode::Guide
             && !matches!(
                 cmd.kind,
-                CommandKind::Wait | CommandKind::Say | CommandKind::Done | CommandKind::Abort
+                CommandKind::Wait
             )
         {
             return Err(DriverError::UnsupportedMode(

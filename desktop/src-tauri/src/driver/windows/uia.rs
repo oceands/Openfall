@@ -455,13 +455,6 @@ mod imp {
                     human_takeover: false,
                 });
             }
-            CommandKind::Say | CommandKind::Done | CommandKind::Abort => {
-                return Ok(ActionOutcome {
-                    executed: true,
-                    message: format!("control action {:?} completed", cmd.kind),
-                    human_takeover: false,
-                });
-            }
             _ => {}
         }
 
